@@ -84,16 +84,17 @@ The AccountUUID field enables clients to:
 
 ## Integration Points
 
-**IMAP Package** (future):
+**IMAP Package** - See [IMAP Package](../packages/imap.md):
 - Detects new messages via IMAP IDLE
 - Extracts metadata (sender, subject, timestamp)
 - Creates EmailMessage instances
-- Passes to WebSocket broadcaster
+- Manager coordinates multiple account watchers
+- Passes messages to aggregated channel for broadcasting
 
 **WebSocket Package** (future):
-- Receives EmailMessage from IMAP watchers
-- Serializes to JSON
-- Broadcasts to connected clients
+- Will receive EmailMessage from IMAP manager's message channel
+- Will serialize to JSON
+- Will broadcast to connected clients
 - Discards after broadcast
 
 **Client Applications**:

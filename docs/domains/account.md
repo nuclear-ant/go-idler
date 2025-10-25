@@ -15,6 +15,7 @@ The Account domain represents email accounts monitored via IMAP IDLE. It handles
 - `UUID` (string) - Public identifier for APIs/logs
 - `Email` (string) - Email address
 - `IMAPConfig` (IMAPConfig) - IMAP connection settings
+- `Folder` (string) - IMAP folder/mailbox to monitor (default: "INBOX")
 - `Credentials` (Credentials) - Authentication data
 - `Active` (bool) - Whether account should be monitored
 - `CreatedAt`, `UpdatedAt` (time.Time) - Timestamps
@@ -25,12 +26,12 @@ The Account domain represents email accounts monitored via IMAP IDLE. It handles
 - `IsActive()` - Check active status
 - `UpdateCredentials(creds)` - Update authentication
 - `NeedsOAuth2Refresh()` - Check if OAuth2 tokens need refresh
-- `Validate()` - Validate business rules
+- `Validate()` - Validate business rules (including folder validation)
 - `GenerateUUID()` - Generate new UUID (called by repository)
 
 **Factory Functions:**
-- `NewAccount(email, imapConfig, credentials)` - Create with validation
-- `NewAccountBuilder()` - Builder pattern for flexible construction
+- `NewAccount(email, imapConfig, credentials)` - Create with validation (defaults to "INBOX" folder)
+- `NewAccountBuilder()` - Builder pattern for flexible construction with custom folder
 
 ### IMAPConfig Value Object (`imap_config.go`)
 
@@ -100,7 +101,18 @@ The Account domain represents email accounts monitored via IMAP IDLE. It handles
 - `ErrAccountAlreadyExists` - Duplicate email
 - `ErrInvalidAccountID` - Invalid ID
 
+**Implementation:**
+- SQLite repository with AES-256-GCM encryption for credentials - See [Repository Package](../packages/repository.md)
+
 ## Design Decisions
+
+### Folder Selection
+Accounts can specify which IMAP folder to monitor:
+- **Default**: "INBOX" (most common use case)
+- **Custom folders**: "Sent", "Archive", "[Gmail]/All Mail", etc.
+- **Validation**: 1-255 characters, required field
+- **Per-account**: Each account can monitor a different folder
+- **IMAP standard**: Folder names are case-insensitive per IMAP spec
 
 ### Dual Identifiers
 - **Internal ID**: Sequential database ID for internal use only
@@ -128,7 +140,8 @@ IMAPConfig and Credentials are immutable value objects:
 ## Security Considerations
 
 **Credential Storage:**
-- Passwords/tokens must be encrypted at rest (repository responsibility)
+- Passwords/tokens encrypted at rest using AES-256-GCM (authenticated encryption)
+- Encryption provides both confidentiality and authenticity
 - Never log credentials
 - Use UUID for logging account context
 
@@ -143,21 +156,23 @@ IMAPConfig and Credentials are immutable value objects:
 
 ## Integration Points
 
-**IMAP Package** (future):
-- Use IMAPConfig for connections
-- Use Credentials for authentication
-- Check NeedsOAuth2Refresh() before connecting
-- Update tokens via UpdateCredentials()
+**IMAP Package** - See [IMAP Package](../packages/imap.md):
+- Uses IMAPConfig for connections
+- Uses Credentials for authentication
+- Monitors the specified Folder for each account
+- Checks NeedsOAuth2Refresh() before connecting
+- Updates tokens via UpdateCredentials()
+- Manager coordinates watchers for multiple accounts
 
 **Service Layer** (future):
 - Query GetActive() for accounts to monitor
 - Start/stop IMAP watchers based on active status
 - Handle OAuth2 token refresh lifecycle
 
-**Repository Implementations** (next):
+**Repository Implementations** - See [Repository Package](../packages/repository.md):
 - SQLite implementation (primary, for standalone mode)
 - API client implementation (future, for integration mode, read-only)
-- Credential encryption/decryption
+- AES-256-GCM credential encryption/decryption
 - UUID generation on create
 - Timestamp management
 - Factory pattern to select implementation based on config

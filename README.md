@@ -4,9 +4,16 @@ A Linux daemon that monitors multiple email accounts via IMAP IDLE and broadcast
 
 ## Documentation
 
+**Guidelines**: See [Documentation Guidelines](./docs/DOCUMENTATION_GUIDELINES.md) for contribution standards
+
 ### Domains
 - [Account Domain](./docs/domains/account.md) - Email account management, authentication, and IMAP configuration
 - [Message Domain](./docs/domains/message.md) - Email message metadata for real-time notifications
+
+### Packages
+- [IMAP Package](./docs/packages/imap.md) - IMAP IDLE monitoring, multi-account management, OAuth2 support
+- [Repository Package](./docs/packages/repository.md) - SQLite storage with AES-256-GCM encryption
+- [Config Package](./docs/packages/config.md) - Viper-based configuration management
 
 ## Getting Started
 
