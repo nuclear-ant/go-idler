@@ -164,7 +164,7 @@ All commits MUST follow this format: `<type>(<domain>): <message>`
 # Project-Specific Rules: go-idler
 
 ## Project Overview
-go-idler is a Linux daemon that monitors multiple email accounts simultaneously using IMAP IDLE and broadcasts incoming emails in real-time via WebSockets. Email accounts are dynamically managed based on their active/inactive status in PostgreSQL.
+go-idler is a Linux daemon that monitors multiple email accounts simultaneously using IMAP IDLE and broadcasts incoming emails in real-time via WebSockets. Email accounts are dynamically managed based on their active/inactive status from a pluggable repository (SQLite for standalone mode, HTTP API for integration mode).
 
 ## Architecture - SOLID Principles Required
 Use **Clean/Hexagonal Architecture** to respect SOLID principles:
@@ -176,7 +176,10 @@ go-idler/
 ├── internal/
 │   ├── domain/          # Business logic, entities, interfaces (S, I, D)
 │   ├── service/         # Business logic implementation (S, O)
-│   ├── repository/      # Database implementations (S, I, D)
+│   ├── repository/      # Repository implementations (S, I, D)
+│   │   ├── sqlite/      # SQLite implementation (primary)
+│   │   ├── api/         # HTTP API implementation (future)
+│   │   └── factory.go   # Creates repository based on config
 │   ├── imap/            # IMAP client implementation (S, I, D)
 │   ├── websocket/       # WebSocket server implementation (S, I, D)
 │   └── config/          # Configuration loading
@@ -206,10 +209,14 @@ go-idler/
 - **gorilla/websocket** - Battle-tested WebSocket implementation
 - OR **nhooyr.io/websocket** - Modern, simpler alternative
 
-### Database (PostgreSQL)
-- **jackc/pgx/v5** - High-performance PostgreSQL driver
-- **jmoiron/sqlx** - Extensions for easier SQL operations (optional)
-- OR **sqlc** - Generate type-safe Go from SQL (recommended for learning)
+### Database (SQLite)
+- **modernc.org/sqlite** - Pure Go SQLite driver (no CGO, recommended)
+- OR **github.com/mattn/go-sqlite3** - Standard SQLite driver (requires CGO)
+- **golang-migrate/migrate** - Database migrations
+
+### HTTP Client (for API repository)
+- **net/http** - Standard library (sufficient for basic API calls)
+- OR **github.com/go-resty/resty/v2** - Enhanced HTTP client with retries
 
 ### Configuration
 - **spf13/viper** - Config file + env vars + flags support
@@ -222,17 +229,52 @@ go-idler/
 
 ## Configuration Management
 - **Config file**: YAML format (config.yaml) for non-sensitive settings
-  - WebSocket host/port, log level, database connection pool settings
-- **Environment variables**: Sensitive data (DB_PASSWORD, IMAP passwords)
-- **CLI flags**: Overrides for testing (--config, --log-level)
+  - Repository type (sqlite or api)
+  - WebSocket host/port, log level
+  - SQLite database path
+  - API base URL
+- **Environment variables**: Sensitive data (API tokens, encryption keys)
+- **CLI flags**: Overrides for testing (--config, --log-level, --repository-type)
 - Use Viper to merge all sources with proper precedence
 
-## Database Schema Considerations
-- **accounts table**: Store email account configs
-  - id, email, imap_host, imap_port, username, encrypted_password, active (bool), created_at, updated_at
-- **Use database/sql or pgx context methods** for cancellation support
-- **Connection pooling**: Configure max connections appropriately
-- **Watch for changes**: Poll database periodically OR use PostgreSQL LISTEN/NOTIFY
+### Repository Configuration
+```yaml
+repository:
+  type: sqlite  # or "api"
+
+  sqlite:
+    path: ./data/accounts.db
+    migrations_path: ./migrations
+
+  api:
+    base_url: https://example.com/api/v1
+    timeout: 30s
+    retry_attempts: 3
+```
+
+## Repository Implementations
+
+### SQLite Repository (Primary - Current Implementation)
+- **Schema**: accounts table with all account configuration
+  - Use INTEGER for booleans and timestamps (SQLite convention)
+  - Encrypt sensitive fields (passwords, OAuth2 tokens)
+- **Migrations**: Use golang-migrate for schema versioning
+- **Concurrency**: SQLite handles concurrent reads, serialize writes
+- **Watch for changes**: Poll database periodically (every 30-60 seconds)
+- **File location**: Configurable path, default ./data/accounts.db
+- **Full CRUD**: Create, Read, Update, Delete operations
+
+### API Repository (Future - Not Yet Implemented)
+- **Read-only**: External system manages accounts, go-idler only fetches them
+- **Authentication**: Bearer token via Authorization header
+- **Endpoints**:
+  - GET /accounts - List all accounts
+  - GET /accounts/active - List active accounts (optional, can filter client-side)
+  - GET /accounts/{uuid} - Get specific account by UUID
+- **Error handling**: Map HTTP status codes to repository errors (404 → ErrAccountNotFound)
+- **Retries**: Exponential backoff for transient failures (5xx errors)
+- **Watch for changes**: Poll API periodically (configurable interval)
+- **Unsupported operations**: Create/Update/Delete return error indicating read-only mode
 
 ## Concurrency Patterns (Critical for this project)
 - **One goroutine per active email account** running IMAP IDLE
@@ -274,25 +316,22 @@ All services must run in Docker containers orchestrated by Docker Compose to iso
   - Stage 1 (builder): Build the Go binary (use golang:1.21-alpine or later)
   - Stage 2 (runtime): Minimal image (alpine:latest) with just the binary
   - Keep final image size small
-- **PostgreSQL container**: Official postgres:16-alpine image
-- **Optional**: Adminer or pgAdmin container for database management during dev
+- **No external database container**: SQLite runs embedded in the app
+- **Optional**: SQLite browser container for database management during dev
 
 ### Docker Compose Structure
 ```yaml
 services:
-  app:         # go-idler application
-  postgres:    # PostgreSQL database
-  adminer:     # Database UI (optional, dev only)
+  app:         # go-idler application (includes embedded SQLite)
 ```
 
 ### Compose Configuration
-- **Networking**: Create a custom bridge network for service communication
 - **Volumes**:
-  - Persist PostgreSQL data (named volume)
+  - Persist SQLite database file (bind mount or named volume)
   - Mount config files as read-only
-  - Mount migration files for database initialization
-- **Environment variables**: Use .env file (gitignored) for sensitive data
-- **Health checks**: Implement for postgres (app waits for DB to be ready)
+  - Optional: Mount data directory for SQLite and logs
+- **Environment variables**: Use .env file (gitignored) for sensitive data (API tokens, encryption keys)
+- **Health checks**: Implement for app container (HTTP health endpoint)
 - **Restart policies**: `restart: unless-stopped` for production-like behavior
 - **Port mapping**: Expose WebSocket port from app container
 
@@ -305,34 +344,36 @@ services:
 - **Set proper signals**: Use ENTRYPOINT for proper signal handling (SIGTERM)
 
 ### Development Workflow
-- **Local development**: `docker compose up --build` to start all services
+- **Local development**: `docker compose up --build` to start the service
 - **Hot reload (optional)**: Use air or CompileDaemon for auto-rebuild in dev
 - **Logs**: `docker compose logs -f app` to follow application logs
-- **Database access**: Connect to postgres container from host for debugging
-- **Migrations**: Run migrations on container startup or separate init container
+- **Database access**: SQLite file accessible via volume mount, use SQLite browser or CLI
+- **Migrations**: Run automatically on application startup
 
 ### Production Considerations
-- **Docker Compose profiles**: Separate dev/prod profiles (e.g., adminer only in dev)
+- **Repository type**: Choose SQLite (standalone) or API (integration) via config
 - **Resource limits**: Set CPU/memory limits in compose file
-- **Secrets management**: Use Docker secrets or external secret management
+- **Secrets management**: Use Docker secrets or external secret management for API tokens
 - **Supervisor integration**: Docker handles process management (Supervisor optional/not needed)
+- **SQLite backups**: Regular backups of database file if using SQLite mode
 
 ## Development Workflow
 - **Primary method**: Use Docker Compose for all development and testing
-- **Database migrations**: Run via init container or app startup
-- **Environment-based config**: Use .env file for Docker Compose environment variables
-- **Direct Go execution**: Only for quick local testing without dependencies
+- **Database migrations**: Run automatically on application startup
+- **Environment-based config**: Use .env file for sensitive values (API tokens)
+- **Direct Go execution**: Requires Go installed locally, useful for quick testing
 
 ## Key Learning Areas for This Project
 This project is excellent for learning:
 - **Goroutines and channels** (core to the architecture)
 - **Context management** (cancellation, timeouts)
-- **Interface design** (SOLID principles)
+- **Interface design** (SOLID principles, repository pattern)
 - **Dependency injection** (clean architecture)
 - **Error handling patterns** (wrapping, custom errors)
 - **Graceful shutdown** (signal handling)
 - **Real-time communication** (WebSockets)
-- **Database integration** (connection pooling, context)
+- **Database integration** (SQLite, migrations, embedded databases)
+- **HTTP clients** (API integration, retries, authentication)
 - **Configuration management** (multi-source config)
-- **Docker and containerization** (multi-stage builds, compose orchestration)
-- **Service orchestration** (container networking, health checks, dependencies)
+- **Docker and containerization** (multi-stage builds, volume management)
+- **Pluggable architectures** (multiple repository implementations)

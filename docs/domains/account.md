@@ -154,8 +154,10 @@ IMAPConfig and Credentials are immutable value objects:
 - Start/stop IMAP watchers based on active status
 - Handle OAuth2 token refresh lifecycle
 
-**Repository Implementation** (next):
-- PostgreSQL implementation
+**Repository Implementations** (next):
+- SQLite implementation (primary, for standalone mode)
+- API client implementation (future, for integration mode, read-only)
 - Credential encryption/decryption
 - UUID generation on create
 - Timestamp management
+- Factory pattern to select implementation based on config

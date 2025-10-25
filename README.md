@@ -20,20 +20,26 @@ A Linux daemon that monitors multiple email accounts via IMAP IDLE and broadcast
 cp .env.example .env
 ```
 
-2. Start services:
+2. Start service:
 ```bash
 docker compose up --build
-```
-
-3. Start with development tools (Adminer):
-```bash
-docker compose --profile dev up --build
 ```
 
 ### Access Points
 - Application: http://localhost:8080
 - Health Check: http://localhost:8080/health
-- Adminer (dev): http://localhost:8081
+
+### Repository Modes
+
+**SQLite Mode (default - standalone):**
+- Accounts stored in local SQLite database
+- Full CRUD operations available
+- Database file persisted in Docker volume
+
+**API Mode (future - integration):**
+- Accounts fetched from external HTTP API
+- Read-only mode
+- Configure `REPOSITORY_TYPE=api` in .env
 
 ## Project Structure
 
@@ -43,7 +49,10 @@ go-idler/
 ├── internal/
 │   ├── domain/          # Business logic, entities, interfaces
 │   ├── service/         # Business logic implementation
-│   ├── repository/      # Database implementations
+│   ├── repository/      # Repository implementations
+│   │   ├── sqlite/      # SQLite implementation (primary)
+│   │   ├── api/         # HTTP API implementation (future)
+│   │   └── factory.go   # Creates repository based on config
 │   ├── imap/            # IMAP client implementation
 │   ├── websocket/       # WebSocket server implementation
 │   └── config/          # Configuration loading

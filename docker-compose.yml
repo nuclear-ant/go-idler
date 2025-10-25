@@ -1,51 +1,8 @@
 # Docker Compose configuration for go-idler
-# This orchestrates multiple containers: app, postgres, and adminer (dev only)
+# This orchestrates the go-idler application with embedded SQLite
 
 # Services define the containers that will run
 services:
-  # PostgreSQL database service
-  postgres:
-    # Use official PostgreSQL image based on Alpine (smaller size)
-    image: postgres:16-alpine
-
-    # Container name for easy reference
-    container_name: go-idler-postgres
-
-    # Restart policy: always restart unless manually stopped
-    restart: unless-stopped
-
-    # Environment variables for PostgreSQL configuration
-    environment:
-      # Database configuration - loaded from .env file
-      POSTGRES_DB: ${DB_NAME:-idler}
-      POSTGRES_USER: ${DB_USER:-idler}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-changeme}
-      # Performance tuning (optional)
-      POSTGRES_INITDB_ARGS: "-E UTF8 --locale=en_US.UTF-8"
-
-    # Port mapping: host:container
-    # Expose 5432 so you can connect from your host for debugging
-    ports:
-      - "${DB_PORT:-5432}:5432"
-
-    # Volume for data persistence
-    # Named volume stores data even when container is removed
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-      # Optional: Mount init scripts for schema creation
-      # - ./migrations:/docker-entrypoint-initdb.d:ro
-
-    # Health check to ensure database is ready before starting dependent services
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-idler}"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-
-    # Connect to custom network
-    networks:
-      - idler-network
-
   # go-idler application service
   app:
     # Build from Dockerfile in current directory
@@ -58,12 +15,15 @@ services:
 
     # Environment variables for application configuration
     environment:
-      # Database connection
-      DB_HOST: postgres
-      DB_PORT: 5432
-      DB_NAME: ${DB_NAME:-idler}
-      DB_USER: ${DB_USER:-idler}
-      DB_PASSWORD: ${DB_PASSWORD:-changeme}
+      # Repository configuration
+      REPOSITORY_TYPE: ${REPOSITORY_TYPE:-sqlite}
+
+      # SQLite configuration
+      SQLITE_PATH: ${SQLITE_PATH:-/app/data/accounts.db}
+
+      # API repository configuration (if using API mode)
+      API_BASE_URL: ${API_BASE_URL:-}
+      API_TOKEN: ${API_TOKEN:-}
 
       # Application settings
       LOG_LEVEL: ${LOG_LEVEL:-info}
@@ -74,49 +34,23 @@ services:
     ports:
       - "${WEBSOCKET_PORT:-8080}:8080"
 
-    # Optional: Mount config file
-    # volumes:
-    #   - ./config.yaml:/app/config.yaml:ro
+    # Volumes for data persistence
+    volumes:
+      # Persist SQLite database file
+      - sqlite_data:/app/data
+      # Optional: Mount config file
+      # - ./config.yaml:/app/config.yaml:ro
 
-    # Wait for postgres to be healthy before starting
-    depends_on:
-      postgres:
-        condition: service_healthy
-
-    networks:
-      - idler-network
-
-  # Adminer: lightweight database management UI
-  # This is only for development - use profiles to exclude in production
-  adminer:
-    image: adminer:latest
-    container_name: go-idler-adminer
-    restart: unless-stopped
-
-    # Adminer web interface port
-    ports:
-      - "8081:8080"
-
-    # Only run when 'dev' profile is active
-    # Start with: docker compose --profile dev up
-    profiles:
-      - dev
-
-    # Wait for postgres
-    depends_on:
-      - postgres
-
-    networks:
-      - idler-network
+    # Health check for the application
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 3s
+      start_period: 5s
+      retries: 3
 
 # Named volumes for data persistence
 # These persist data even when containers are removed
 volumes:
-  postgres_data:
+  sqlite_data:
     driver: local
-
-# Custom bridge network for inter-container communication
-# Containers on the same network can reach each other by service name
-networks:
-  idler-network:
-    driver: bridge
