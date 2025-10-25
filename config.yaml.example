@@ -1,0 +1,68 @@
+# go-idler Configuration File
+# This file contains all configurable settings for go-idler
+# Copy this file to config.yaml and modify as needed
+
+# Repository configuration
+# Determines how email accounts are stored/fetched
+repository:
+  # Type of repository: "sqlite" or "api"
+  # sqlite: Standalone mode with local database
+  # api: Integration mode fetching from external HTTP API
+  type: sqlite
+
+  # SQLite configuration (used when type is "sqlite")
+  sqlite:
+    # Path to the SQLite database file
+    path: ./data/accounts.db
+
+    # Path to SQL migration files
+    # Leave empty to use embedded migrations
+    migrations_path: ./migrations
+
+  # API configuration (used when type is "api")
+  api:
+    # Base URL of the API (without trailing slash)
+    base_url: https://example.com/api/v1
+
+    # Bearer token for authentication
+    # IMPORTANT: Set this via environment variable IDLER_API_TOKEN instead
+    # token: ""
+
+    # Timeout for HTTP requests
+    timeout: 30s
+
+    # Number of retry attempts for failed requests
+    retry_attempts: 3
+
+# WebSocket server configuration
+websocket:
+  # Host to bind to (0.0.0.0 for all interfaces)
+  host: 0.0.0.0
+
+  # Port to listen on
+  port: 8080
+
+  # Read timeout for WebSocket connections
+  read_timeout: 60s
+
+  # Write timeout for WebSocket connections
+  write_timeout: 10s
+
+# Logging configuration
+log:
+  # Log level: debug, info, warn, error
+  level: info
+
+  # Log format: json or text
+  format: text
+
+# Application configuration
+app:
+  # Application name
+  name: go-idler
+
+  # Application version
+  version: dev
+
+  # Environment: development, staging, production
+  environment: development

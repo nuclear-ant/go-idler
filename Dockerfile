@@ -4,7 +4,7 @@
 # Stage 1: Builder
 # Use the official Go image based on Alpine Linux for building
 # Alpine is chosen for its small size (~5MB base)
-FROM golang:1.21-alpine AS builder
+FROM golang:1.23-alpine AS builder
 
 # Install build dependencies
 # git: Required for fetching Go modules from git repositories
