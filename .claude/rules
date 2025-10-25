@@ -35,11 +35,30 @@ This project is for learning Go through hands-on practice. When writing code or 
 - Use testify/assert for cleaner assertions when appropriate
 
 ## Documentation
+
+### Code Documentation
 - Document all exported functions, types, constants, and variables
 - Start comments with the name of the thing being documented
 - Keep comments concise but informative
 - Use complete sentences in documentation
 - Add package-level documentation in doc.go when needed
+
+### Project Documentation (docs/ folder)
+- Document each domain in `docs/domains/<domain>.md`
+- Use a combination of reference and design documentation:
+  - **Overview**: Brief description and architecture
+  - **Components**: API reference (fields, methods) without verbose explanations
+  - **Design Decisions**: Key architectural choices and rationale
+  - **Security Considerations**: Security-related design choices
+  - **Integration Points**: How components interact with other parts of the system
+- Keep documentation concise and focused
+- Avoid redundant information (database schemas, lengthy examples, pattern tutorials)
+- Update documentation when domain changes significantly
+
+### README.md (root)
+- Maintain README.md in project root with table of contents to all docs
+- Update README.md when new documentation is added
+- Keep README focused: project overview, getting started, documentation links
 
 ## Project Structure
 - Follow standard Go project layout
