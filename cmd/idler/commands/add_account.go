@@ -86,8 +86,8 @@ func runAddAccount(cmd *cobra.Command, args []string) {
 	fmt.Println("  1) Gmail")
 	fmt.Println("  2) Outlook / Office365")
 	fmt.Println("  3) Yahoo Mail")
-	fmt.Println("  4) Zoho Mail")
-	fmt.Println("  5) Custom IMAP server")
+	fmt.Println("  4) Zoho Mail (Free/Standard)")
+	fmt.Println("  5) Custom IMAP server (use for Zoho Pro/regional)")
 	fmt.Print("Enter choice [1-5]: ")
 
 	providerChoice, _ := reader.ReadString('\n')
@@ -173,9 +173,12 @@ func runAddAccount(cmd *cobra.Command, args []string) {
 
 	// Step 5: Get authentication credentials
 	fmt.Println("\n--- Authentication ---")
-	if providerChoice == "1" || providerChoice == "2" || providerChoice == "3" {
+	if providerChoice == "1" || providerChoice == "2" || providerChoice == "3" || providerChoice == "4" {
 		fmt.Println("Note: Use an app-specific password, not your regular password")
 		fmt.Println("See your provider's documentation for generating app passwords")
+		if providerChoice == "4" {
+			fmt.Println("Zoho: Settings → Security → App Passwords")
+		}
 	}
 	fmt.Print("Password: ")
 	// Note: This will show the password as you type
@@ -192,14 +195,14 @@ func runAddAccount(cmd *cobra.Command, args []string) {
 	// OAuth2 support will be added later
 	var creds account.Credentials
 
-	if providerChoice == "1" || providerChoice == "2" || providerChoice == "3" {
-		// Use app_password type for Gmail, Outlook, Yahoo
+	if providerChoice == "1" || providerChoice == "2" || providerChoice == "3" || providerChoice == "4" {
+		// Use app_password type for Gmail, Outlook, Yahoo, Zoho
 		creds = account.Credentials{
 			Type:     account.AuthTypeAppPassword,
 			Password: password,
 		}
 	} else {
-		// Use regular password for custom/Zoho
+		// Use regular password for custom servers
 		creds = account.Credentials{
 			Type:     account.AuthTypePassword,
 			Password: password,

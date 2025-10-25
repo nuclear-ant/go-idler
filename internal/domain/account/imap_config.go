@@ -142,8 +142,14 @@ func NewYahooConfig(email string) *IMAPConfig {
 	}
 }
 
-// NewZohoConfig creates an IMAP config for Zoho Mail
+// NewZohoConfig creates an IMAP config for Zoho Mail (Free/Standard)
 // Zoho uses imap.zoho.com on port 993 with TLS
+//
+// Note: Zoho Pro users and regional accounts use different servers:
+//   - imappro.zoho.com (Pro - US)
+//   - imappro.zoho.eu (Pro - Europe)
+//   - imappro.zoho.in (Pro - India)
+// Use NewIMAPConfig() for custom Zoho servers
 func NewZohoConfig(email string) *IMAPConfig {
 	return &IMAPConfig{
 		Host:     "imap.zoho.com",
