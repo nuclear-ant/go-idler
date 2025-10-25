@@ -3,6 +3,7 @@ package imap
 import (
 	"context"
 	"fmt"
+	"log"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -22,6 +23,11 @@ type Client struct {
 
 	// mailboxUpdates receives notifications when mailbox changes (new mail, etc.)
 	mailboxUpdates chan *imapclient.UnilateralDataMailbox
+
+	// lastMessageCount tracks the total message count in the mailbox
+	// When IDLE fires, NumMessages tells us the new count
+	// New messages have sequence numbers from (lastMessageCount + 1) to NumMessages
+	lastMessageCount uint32
 }
 
 // NewClient creates a new IMAP client and connects to the server
@@ -160,56 +166,72 @@ func (c *oauth2SASLClient) Next(challenge []byte) ([]byte, error) {
 //
 // This must be called before using IDLE or fetching messages
 // Common folders: INBOX, Sent, Trash, [Gmail]/All Mail
+//
+// Initializes lastMessageCount to the current message count
+// This ensures we only fetch NEW messages that arrive after this point
 func (c *Client) SelectFolder(ctx context.Context) error {
 	// Select the folder specified in the account
 	// go-imap v2 uses Select command
-	_, err := c.client.Select(c.account.Folder, nil).Wait()
+	selectData, err := c.client.Select(c.account.Folder, nil).Wait()
 	if err != nil {
 		return fmt.Errorf("failed to select folder %s: %w", c.account.Folder, err)
 	}
 
+	// Initialize message count tracking
+	// All messages currently in the folder will be ignored
+	// Only NEW messages (with sequence number > this count) will be processed
+	c.lastMessageCount = selectData.NumMessages
+	log.Printf("[Client] Folder has %d messages, will only fetch new messages after this point", c.lastMessageCount)
+
 	return nil
 }
 
-// FetchNewMessages fetches recent unseen messages from the selected folder
+// FetchNewMessages fetches new messages based on the current message count
 //
-// This is used to get a snapshot of new messages
-// For real-time monitoring, use IDLE (implemented in watcher.go)
+// Uses sequence numbers from IDLE notification (NumMessages value)
+// Sequence numbers are ALWAYS available immediately (no indexing delay like UIDs)
 //
 // Returns:
 //   - []*message.EmailMessage: Slice of new email messages
 //   - error: Fetch error
-func (c *Client) FetchNewMessages(ctx context.Context) ([]*message.EmailMessage, error) {
-	// Search for unseen messages
-	// IMAP search criteria: UNSEEN
-	searchCmd := c.client.Search(&imap.SearchCriteria{
-		Not: []imap.SearchCriteria{
-			{Flag: []imap.Flag{imap.FlagSeen}},
-		},
-	}, nil)
-
-	searchData, err := searchCmd.Wait()
-	if err != nil {
-		return nil, fmt.Errorf("search failed: %w", err)
-	}
-
-	// If no unseen messages, return empty slice
-	if len(searchData.AllSeqNums()) == 0 {
+func (c *Client) FetchNewMessages(ctx context.Context, newCount uint32) ([]*message.EmailMessage, error) {
+	// Check if there are actually new messages
+	if newCount <= c.lastMessageCount {
+		log.Printf("[Client] No new messages (count: %d, last seen: %d)", newCount, c.lastMessageCount)
 		return []*message.EmailMessage{}, nil
 	}
 
-	// Fetch message details
-	// We want: envelope (from, subject, date), UID
-	seqSet := imap.SeqSetNum(searchData.AllSeqNums()...)
+	// Calculate sequence numbers of new messages
+	// If old count was 8 and new count is 11, new messages are at sequence 9, 10, 11
+	firstNew := c.lastMessageCount + 1
+	lastNew := newCount
+
+	log.Printf("[Client] Fetching new messages: sequence %d to %d", firstNew, lastNew)
+
+	// Build sequence set for new messages
+	var seqSet imap.SeqSet
+	if firstNew == lastNew {
+		// Single message
+		seqSet = imap.SeqSetNum(firstNew)
+	} else {
+		// Range of messages
+		seqSet = imap.SeqSet{
+			imap.SeqRange{
+				Start: firstNew,
+				Stop:  lastNew,
+			},
+		}
+	}
+
+	// Fetch by sequence number (no search needed, always works immediately!)
 	fetchCmd := c.client.Fetch(seqSet, &imap.FetchOptions{
 		Envelope: true,
-		UID:      true,
+		UID:      true, // Still get UID for logging
 	})
 
 	messages := []*message.EmailMessage{}
 
 	// Iterate through fetch results
-	// go-imap v2 uses an iterator pattern with Next()
 	for {
 		msgData := fetchCmd.Next()
 		if msgData == nil {
@@ -217,31 +239,79 @@ func (c *Client) FetchNewMessages(ctx context.Context) ([]*message.EmailMessage,
 			break
 		}
 
-		// Create a basic notification message
-		// Since go-imap v2 API has changed and envelope access is complex,
-		// we'll create a simple notification for now
-		// The important part is that we detected a new message
-		emailMsg := &message.EmailMessage{
-			AccountUUID: c.account.UUID,
-			Sender:      "Unknown (IMAP fetch pending)",
-			Subject:     "New message detected",
-			ReceivedAt:  time.Now(),
-			MessageID:   "",
-			Snippet:     "Message details will be available in a future update",
+		// Extract envelope and UID from the message
+		var envelope *imap.Envelope
+		var msgUID imap.UID
+
+		// Iterate through all fetch items
+		for {
+			item := msgData.Next()
+			if item == nil {
+				break
+			}
+
+			// Type assert to get data (value type, not pointer)
+			switch data := item.(type) {
+			case imapclient.FetchItemDataEnvelope:
+				envelope = data.Envelope
+			case imapclient.FetchItemDataUID:
+				msgUID = data.UID
+			}
 		}
-		messages = append(messages, emailMsg)
+
+		// If we got an envelope, extract message details
+		if envelope != nil {
+			sender := formatAddress(envelope.From)
+			subject := envelope.Subject
+			receivedAt := envelope.Date
+			messageID := envelope.MessageID
+
+			// Create snippet from subject (first 100 chars)
+			snippet := subject
+			if len(snippet) > 100 {
+				snippet = snippet[:97] + "..."
+			}
+
+			log.Printf("[Client] Fetched message UID=%d: %s from %s", msgUID, subject, sender)
+
+			emailMsg := &message.EmailMessage{
+				AccountUUID: c.account.UUID,
+				Sender:      sender,
+				Subject:     subject,
+				ReceivedAt:  receivedAt,
+				MessageID:   messageID,
+				Snippet:     snippet,
+			}
+			messages = append(messages, emailMsg)
+		} else {
+			// Fallback if envelope is missing
+			log.Printf("[Client] Warning: Message has no envelope (UID=%d)", msgUID)
+			emailMsg := &message.EmailMessage{
+				AccountUUID: c.account.UUID,
+				Sender:      "Unknown",
+				Subject:     "Message (envelope unavailable)",
+				ReceivedAt:  time.Now(),
+				MessageID:   "",
+				Snippet:     "",
+			}
+			messages = append(messages, emailMsg)
+		}
 	}
 
 	if err := fetchCmd.Close(); err != nil {
 		return nil, fmt.Errorf("fetch failed: %w", err)
 	}
 
+	// Update message count tracking
+	log.Printf("[Client] Updated message count from %d to %d", c.lastMessageCount, newCount)
+	c.lastMessageCount = newCount
+
 	return messages, nil
 }
 
 // formatAddress formats an IMAP address list into a string
 // Returns the first address in "Name <email>" format, or just "email"
-func formatAddress(addresses []*imap.Address) string {
+func formatAddress(addresses []imap.Address) string {
 	if len(addresses) == 0 {
 		return "Unknown"
 	}
@@ -277,44 +347,52 @@ func (c *Client) Close() error {
 // IMAP IDLE allows the server to push notifications when new mail arrives
 // This avoids polling and provides instant notifications
 //
-// The returned channel will receive true when mailbox changes occur
+// Returns:
+//   - *imapclient.IdleCommand: The IDLE command (call Close() to stop IDLE without closing connection)
+//   - <-chan uint32: Channel that receives the new message count when mailbox changes
+//   - error: IDLE start error
 //
 // Note: IDLE has a 29-minute timeout per RFC 2177
-// The go-imap v2 library handles IDLE restarts automatically
-func (c *Client) Idle(ctx context.Context) (<-chan bool, error) {
-	// Create channel for simplified notifications
-	notifications := make(chan bool, 10)
+// Call Close() on the IdleCommand to stop IDLE (sends DONE), then you can fetch messages
+// The connection remains open after Close() - you can restart IDLE on the same connection
+func (c *Client) Idle(ctx context.Context) (*imapclient.IdleCommand, <-chan uint32, error) {
+	// Create channel for message count notifications
+	// Sends the new total message count (which is also the highest sequence number)
+	notifications := make(chan uint32, 10)
 
 	// Start IDLE command
 	// This blocks until the server acknowledges, then IDLE is running
 	idleCmd, err := c.client.Idle()
 	if err != nil {
 		close(notifications)
-		return notifications, fmt.Errorf("failed to start IDLE: %w", err)
+		return nil, notifications, fmt.Errorf("failed to start IDLE: %w", err)
 	}
 
 	// Listen for mailbox updates in a goroutine
 	go func() {
 		defer close(notifications)
-		defer idleCmd.Close()
 
 		for {
 			select {
 			case <-ctx.Done():
 				// Context cancelled, stop IDLE
+				idleCmd.Close()
 				return
 
 			case update, ok := <-c.mailboxUpdates:
 				if !ok {
 					// Channel closed
+					idleCmd.Close()
 					return
 				}
 
 				// Check if message count changed (new mail)
 				if update.NumMessages != nil {
-					// Notify about new mail
+					// Send the new message count
+					// This is the total number of messages in the mailbox
+					// Also equals the highest sequence number
 					select {
-					case notifications <- true:
+					case notifications <- *update.NumMessages:
 					default:
 						// Channel full, skip notification
 					}
@@ -323,7 +401,7 @@ func (c *Client) Idle(ctx context.Context) (<-chan bool, error) {
 		}
 	}()
 
-	return notifications, nil
+	return idleCmd, notifications, nil
 }
 
 // StopIdle stops the current IDLE operation

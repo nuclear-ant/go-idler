@@ -174,14 +174,12 @@ func (w *Watcher) monitor(ctx context.Context) error {
 
 	log.Printf("[Watcher] Connected to %s, monitoring folder: %s", w.account.Email, w.account.Folder)
 
-	// Fetch initial unseen messages
-	if err := w.fetchAndEmit(ctx, client); err != nil {
-		log.Printf("[Watcher] Initial fetch failed for %s: %v", w.account.Email, err)
-		// Non-fatal, continue with IDLE
-	}
+	// NOTE: We do NOT fetch initial unseen messages
+	// We only want NEW messages that arrive after IDLE starts
+	log.Printf("[Watcher] Skipping initial unseen messages, only monitoring NEW mail")
 
 	// Start IDLE monitoring
-	idleNotifications, err := client.Idle(ctx)
+	idleCmd, idleNotifications, err := client.Idle(ctx)
 	if err != nil {
 		return fmt.Errorf("IDLE failed: %w", err)
 	}
@@ -194,46 +192,78 @@ func (w *Watcher) monitor(ctx context.Context) error {
 		select {
 		case <-w.done:
 			log.Printf("[Watcher] Stop requested for %s", w.account.Email)
+			idleCmd.Close()
 			return nil
 
 		case <-ctx.Done():
+			idleCmd.Close()
 			return ctx.Err()
 
 		case <-idleTimeout.C:
 			// IDLE timeout approaching, restart connection
+			// This is required by RFC 2177 (29-minute limit)
 			log.Printf("[Watcher] IDLE timeout for %s, reconnecting", w.account.Email)
+			idleCmd.Close()
 			return nil // Will reconnect
 
-		case notification, ok := <-idleNotifications:
+		case newCount, ok := <-idleNotifications:
 			if !ok {
 				// IDLE channel closed (connection lost)
 				return fmt.Errorf("IDLE connection closed")
 			}
 
-			if notification {
-				log.Printf("[Watcher] New mail notification for %s", w.account.Email)
+			// New mail arrived! newCount is the total message count
+			// Stop IDLE (sends DONE, but keeps connection alive)
+			log.Printf("[Watcher] New mail notification for %s (new count: %d), stopping IDLE to fetch", w.account.Email, newCount)
+			if err := idleCmd.Close(); err != nil {
+				log.Printf("[Watcher] Failed to stop IDLE for %s: %v", w.account.Email, err)
+				return fmt.Errorf("IDLE close failed: %w", err)
+			}
 
-				// Fetch and emit new messages
-				if err := w.fetchAndEmit(ctx, client); err != nil {
-					log.Printf("[Watcher] Fetch failed for %s: %v", w.account.Email, err)
-					// Non-fatal, continue monitoring
+			// Fetch messages on the same connection (no reconnect!)
+			// Pass the new message count so it knows which sequence numbers to fetch
+			if err := w.fetchAndEmit(ctx, client, newCount); err != nil {
+				log.Printf("[Watcher] Fetch failed for %s: %v", w.account.Email, err)
+				// Non-fatal, try to restart IDLE
+			}
+
+			// Restart IDLE on the same connection
+			log.Printf("[Watcher] Restarting IDLE for %s", w.account.Email)
+			idleCmd, idleNotifications, err = client.Idle(ctx)
+			if err != nil {
+				return fmt.Errorf("failed to restart IDLE: %w", err)
+			}
+
+			// Reset the 28-minute timeout
+			if !idleTimeout.Stop() {
+				select {
+				case <-idleTimeout.C:
+				default:
 				}
 			}
+			idleTimeout.Reset(28 * time.Minute)
 		}
 	}
 }
 
 // fetchAndEmit fetches new messages and emits them to the channel
 //
-// This is called:
-//  1. When first connecting (to get initial unseen messages)
-//  2. When IDLE notifies us of new messages
-func (w *Watcher) fetchAndEmit(ctx context.Context, client *Client) error {
-	// Fetch new unseen messages
-	messages, err := client.FetchNewMessages(ctx)
+// Parameters:
+//   - ctx: Context for cancellation
+//   - client: IMAP client connection
+//   - newCount: New total message count from IDLE notification
+//
+// The newCount value from IDLE tells us the total messages in the mailbox
+// We use this to calculate which sequence numbers represent new messages
+func (w *Watcher) fetchAndEmit(ctx context.Context, client *Client, newCount uint32) error {
+	// Fetch new messages using the count from IDLE notification
+	// Client will calculate sequence numbers: (lastCount + 1) to newCount
+	messages, err := client.FetchNewMessages(ctx, newCount)
 	if err != nil {
 		return fmt.Errorf("fetch failed: %w", err)
 	}
+
+	log.Printf("[Watcher] Fetched %d message(s) for %s", len(messages), w.account.Email)
 
 	// Emit each message to the channel
 	for _, msg := range messages {
