@@ -19,6 +19,9 @@ type Client struct {
 
 	// account is the account this client is connected to
 	account *account.Account
+
+	// mailboxUpdates receives notifications when mailbox changes (new mail, etc.)
+	mailboxUpdates chan *imapclient.UnilateralDataMailbox
 }
 
 // NewClient creates a new IMAP client and connects to the server
@@ -35,22 +38,40 @@ func NewClient(ctx context.Context, acc *account.Account) (*Client, error) {
 	// Build server address (host:port)
 	addr := fmt.Sprintf("%s:%d", acc.IMAPConfig.Host, acc.IMAPConfig.Port)
 
+	// Create mailbox update channel
+	// This will receive notifications when the mailbox changes (new mail, etc.)
+	mailboxUpdates := make(chan *imapclient.UnilateralDataMailbox, 10)
+
+	// Connection options with unilateral data handler
+	// This handler is called when the server sends updates (like during IDLE)
+	options := &imapclient.Options{
+		// DebugWriter can be set for debugging
+		// DebugWriter: os.Stdout,
+		UnilateralDataHandler: &imapclient.UnilateralDataHandler{
+			// Mailbox is called when mailbox status changes
+			// This happens during IDLE when new mail arrives
+			Mailbox: func(data *imapclient.UnilateralDataMailbox) {
+				// Send update to channel (non-blocking)
+				select {
+				case mailboxUpdates <- data:
+				default:
+					// Channel full, skip this update
+				}
+			},
+		},
+	}
+
 	// Establish connection
 	// go-imap v2's Dial functions return *imapclient.Client directly
 	var client *imapclient.Client
 	var err error
-
-	// Connection options
-	options := &imapclient.Options{
-		// DebugWriter can be set for debugging
-		// DebugWriter: os.Stdout,
-	}
 
 	if acc.IMAPConfig.UseTLS {
 		// Direct TLS connection (IMAPS on port 993)
 		// This is more secure than STARTTLS
 		client, err = imapclient.DialTLS(addr, options)
 		if err != nil {
+			close(mailboxUpdates)
 			return nil, fmt.Errorf("failed to connect to IMAP server: %w", err)
 		}
 	} else {
@@ -58,6 +79,7 @@ func NewClient(ctx context.Context, acc *account.Account) (*Client, error) {
 		// This should only be used for testing or internal networks
 		client, err = imapclient.DialInsecure(addr, options)
 		if err != nil {
+			close(mailboxUpdates)
 			return nil, fmt.Errorf("failed to connect to IMAP server: %w", err)
 		}
 	}
@@ -65,12 +87,14 @@ func NewClient(ctx context.Context, acc *account.Account) (*Client, error) {
 	// Authenticate based on credential type
 	if err := authenticate(ctx, client, acc); err != nil {
 		client.Close()
+		close(mailboxUpdates)
 		return nil, fmt.Errorf("authentication failed: %w", err)
 	}
 
 	return &Client{
-		client:  client,
-		account: acc,
+		client:         client,
+		account:        acc,
+		mailboxUpdates: mailboxUpdates,
 	}, nil
 }
 
@@ -253,53 +277,47 @@ func (c *Client) Close() error {
 // IMAP IDLE allows the server to push notifications when new mail arrives
 // This avoids polling and provides instant notifications
 //
-// The returned channel will receive true when a change occurs
-// Call StopIdle() to stop IDLE mode
+// The returned channel will receive true when mailbox changes occur
 //
 // Note: IDLE has a 29-minute timeout per RFC 2177
-// The client must send a new IDLE command before timeout
+// The go-imap v2 library handles IDLE restarts automatically
 func (c *Client) Idle(ctx context.Context) (<-chan bool, error) {
-	// Create channel for notifications
+	// Create channel for simplified notifications
 	notifications := make(chan bool, 10)
 
 	// Start IDLE command
-	// go-imap v2 Idle() returns (command, error)
+	// This blocks until the server acknowledges, then IDLE is running
 	idleCmd, err := c.client.Idle()
 	if err != nil {
 		close(notifications)
 		return notifications, fmt.Errorf("failed to start IDLE: %w", err)
 	}
 
-	// Listen for updates in a goroutine
+	// Listen for mailbox updates in a goroutine
 	go func() {
 		defer close(notifications)
+		defer idleCmd.Close()
 
 		for {
 			select {
 			case <-ctx.Done():
 				// Context cancelled, stop IDLE
-				idleCmd.Close()
 				return
 
-			default:
-				// Wait for server update
-				if err := idleCmd.Wait(); err != nil {
-					// IDLE error or connection closed
+			case update, ok := <-c.mailboxUpdates:
+				if !ok {
+					// Channel closed
 					return
 				}
 
-				// Notify that something changed
-				select {
-				case notifications <- true:
-				default:
-					// Channel full, skip notification
-				}
-
-				// Restart IDLE (required after each update)
-				idleCmd, err = c.client.Idle()
-				if err != nil {
-					// Failed to restart IDLE
-					return
+				// Check if message count changed (new mail)
+				if update.NumMessages != nil {
+					// Notify about new mail
+					select {
+					case notifications <- true:
+					default:
+						// Channel full, skip notification
+					}
 				}
 			}
 		}
