@@ -8,6 +8,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/joho/godotenv"
 	"github.com/spf13/cobra"
 
 	"github.com/nuclear-ant/go-idler/internal/broadcaster"
@@ -41,6 +42,11 @@ func init() {
 
 func runStart(cmd *cobra.Command, args []string) {
 	log.Println("Starting go-idler daemon...")
+
+	// Load .env file if it exists
+	// godotenv.Load() loads .env from current directory
+	// We ignore errors because .env is optional (can use system env vars)
+	_ = godotenv.Load()
 
 	// Get config file path from flag
 	// cmd.Flags().GetString retrieves the value of a flag

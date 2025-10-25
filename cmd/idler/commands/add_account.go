@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 
+	"github.com/joho/godotenv"
 	"github.com/spf13/cobra"
 
 	"github.com/nuclear-ant/go-idler/internal/config"
@@ -42,6 +43,9 @@ func init() {
 
 func runAddAccount(cmd *cobra.Command, args []string) {
 	log.Println("=== Add Email Account ===")
+
+	// Load .env file if it exists
+	_ = godotenv.Load()
 
 	// Get config file path from persistent flag
 	configPath, _ := cmd.Flags().GetString("config")
