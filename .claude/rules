@@ -26,13 +26,41 @@ This project is for learning Go through hands-on practice. When writing code or 
 - Wrap errors with context using fmt.Errorf with %w verb
 - Use early returns to handle error cases first
 
-## Testing
+## Testing - Test-Driven Development (TDD) REQUIRED
+
+### TDD Workflow - MANDATORY
+**ALWAYS write tests BEFORE implementation code:**
+1. Write the test first (it will fail - red)
+2. Write minimal code to make it pass (green)
+3. Refactor if needed
+4. Repeat
+
+**Exception:** When adding tests to existing code (retroactive testing), clearly note this
+
+### Test Guidelines
 - Write table-driven tests for functions with multiple test cases
-- Place tests in *_test.go files
-- Aim for meaningful test coverage, especially for critical paths
+- Place tests in *_test.go files (same package, e.g., `account_test.go`)
+- Aim for meaningful test coverage, especially for:
+  - Domain logic (validation, business rules)
+  - Error cases
+  - Edge cases
 - Use t.Helper() for test helper functions
 - Name test functions TestXxx or BenchmarkXxx
-- Use testify/assert for cleaner assertions when appropriate
+- Use testify/assert and testify/require for cleaner assertions
+  - Use `assert` for non-critical checks (test continues)
+  - Use `require` for critical checks (test stops if fails)
+
+### Test Structure
+- **Arrange**: Set up test data
+- **Act**: Execute the code under test
+- **Assert**: Verify the results
+
+### What to Test
+- Domain entities: validation, business methods
+- Value objects: creation, validation
+- Repository interfaces: mock implementations
+- Error handling: all error paths
+- Don't test: external libraries, trivial getters/setters
 
 ## Documentation
 
