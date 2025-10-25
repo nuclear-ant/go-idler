@@ -1,0 +1,309 @@
+package imap
+
+import (
+	"context"
+	"fmt"
+	"net"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapclient"
+	"github.com/nuclear-ant/go-idler/internal/domain/account"
+	"github.com/nuclear-ant/go-idler/internal/domain/message"
+)
+
+// Client wraps an IMAP connection and provides high-level operations
+// This is a wrapper around go-imap/v2 client to simplify our usage
+type Client struct {
+	// client is the underlying go-imap client
+	client *imapclient.Client
+
+	// account is the account this client is connected to
+	account *account.Account
+}
+
+// NewClient creates a new IMAP client and connects to the server
+//
+// Process:
+//  1. Establish TCP/TLS connection to IMAP server
+//  2. Authenticate using credentials from the account
+//  3. Select the specified folder for monitoring
+//
+// Returns:
+//   - *Client: Connected and authenticated IMAP client
+//   - error: Connection or authentication error
+func NewClient(ctx context.Context, acc *account.Account) (*Client, error) {
+	// Build server address (host:port)
+	addr := fmt.Sprintf("%s:%d", acc.IMAPConfig.Host, acc.IMAPConfig.Port)
+
+	// Establish connection
+	// go-imap v2 uses DialTLS for TLS connections
+	var conn net.Conn
+	var err error
+
+	if acc.IMAPConfig.UseTLS {
+		// Direct TLS connection (IMAPS on port 993)
+		// This is more secure than STARTTLS
+		options := &imapclient.Options{
+			// DebugWriter can be set for debugging
+			// DebugWriter: os.Stdout,
+		}
+		conn, err = imapclient.DialTLS(addr, options)
+		if err != nil {
+			return nil, fmt.Errorf("failed to connect to IMAP server: %w", err)
+		}
+	} else {
+		// Plain connection (not recommended for production)
+		// This should only be used for testing or internal networks
+		options := &imapclient.Options{}
+		conn, err = imapclient.DialInsecure(addr, options)
+		if err != nil {
+			return nil, fmt.Errorf("failed to connect to IMAP server: %w", err)
+		}
+	}
+
+	// Create IMAP client from connection
+	client, err := imapclient.New(conn, nil)
+	if err != nil {
+		conn.Close()
+		return nil, fmt.Errorf("failed to create IMAP client: %w", err)
+	}
+
+	// Authenticate based on credential type
+	if err := authenticate(ctx, client, acc); err != nil {
+		client.Close()
+		return nil, fmt.Errorf("authentication failed: %w", err)
+	}
+
+	return &Client{
+		client:  client,
+		account: acc,
+	}, nil
+}
+
+// authenticate handles authentication based on credential type
+//
+// Supports:
+//   - password: Plain password authentication
+//   - app_password: Same as password (Gmail app-specific passwords)
+//   - oauth2: OAuth2 XOAUTH2 authentication (Gmail, Outlook)
+func authenticate(ctx context.Context, client *imapclient.Client, acc *account.Account) error {
+	switch acc.Credentials.Type {
+	case account.AuthTypePassword, account.AuthTypeAppPassword:
+		// Standard LOGIN authentication
+		// Most IMAP servers support this
+		if err := client.Login(acc.IMAPConfig.Username, acc.Credentials.Password).Wait(); err != nil {
+			return fmt.Errorf("login failed: %w", err)
+		}
+		return nil
+
+	case account.AuthTypeOAuth2:
+		// OAuth2 XOAUTH2 SASL authentication
+		// Used by Gmail, Outlook, and other modern providers
+		// Format: user=<email>\x01auth=Bearer <token>\x01\x01
+		saslClient := &oauth2SASLClient{
+			username: acc.IMAPConfig.Username,
+			token:    acc.Credentials.OAuth2AccessToken,
+		}
+
+		if err := client.Authenticate(saslClient).Wait(); err != nil {
+			return fmt.Errorf("OAuth2 authentication failed: %w", err)
+		}
+		return nil
+
+	default:
+		return fmt.Errorf("unsupported authentication type: %s", acc.Credentials.Type)
+	}
+}
+
+// oauth2SASLClient implements SASL XOAUTH2 authentication
+// This is required for OAuth2 authentication with IMAP
+type oauth2SASLClient struct {
+	username string
+	token    string
+}
+
+// Start initiates the SASL exchange
+// For XOAUTH2, we send the credentials in the initial response
+func (c *oauth2SASLClient) Start() (mech string, ir []byte, err error) {
+	// XOAUTH2 format:
+	// user=<username>\x01auth=Bearer <token>\x01\x01
+	auth := fmt.Sprintf("user=%s\x01auth=Bearer %s\x01\x01", c.username, c.token)
+	return "XOAUTH2", []byte(auth), nil
+}
+
+// Next continues the SASL exchange
+// XOAUTH2 is a one-step mechanism, so this should not be called
+func (c *oauth2SASLClient) Next(challenge []byte) ([]byte, error) {
+	// XOAUTH2 doesn't use challenges
+	return nil, fmt.Errorf("unexpected server challenge in XOAUTH2")
+}
+
+// SelectFolder selects the folder to monitor
+//
+// This must be called before using IDLE or fetching messages
+// Common folders: INBOX, Sent, Trash, [Gmail]/All Mail
+func (c *Client) SelectFolder(ctx context.Context) error {
+	// Select the folder specified in the account
+	// go-imap v2 uses Select command
+	selectCmd := c.client.Select(c.account.Folder, nil)
+	if err := selectCmd.Wait(); err != nil {
+		return fmt.Errorf("failed to select folder %s: %w", c.account.Folder, err)
+	}
+
+	return nil
+}
+
+// FetchNewMessages fetches recent unseen messages from the selected folder
+//
+// This is used to get a snapshot of new messages
+// For real-time monitoring, use IDLE (implemented in watcher.go)
+//
+// Returns:
+//   - []*message.EmailMessage: Slice of new email messages
+//   - error: Fetch error
+func (c *Client) FetchNewMessages(ctx context.Context) ([]*message.EmailMessage, error) {
+	// Search for unseen messages
+	// IMAP search criteria: UNSEEN
+	searchCmd := c.client.Search(&imap.SearchCriteria{
+		Not: []*imap.SearchCriteria{
+			{Flag: []imap.Flag{imap.FlagSeen}},
+		},
+	}, nil)
+
+	searchData, err := searchCmd.Wait()
+	if err != nil {
+		return nil, fmt.Errorf("search failed: %w", err)
+	}
+
+	// If no unseen messages, return empty slice
+	if len(searchData.AllSeqNums()) == 0 {
+		return []*message.EmailMessage{}, nil
+	}
+
+	// Fetch message details
+	// We want: envelope (from, subject, date), UID
+	seqSet := imap.SeqSetNum(searchData.AllSeqNums()...)
+	fetchCmd := c.client.Fetch(seqSet, &imap.FetchOptions{
+		Envelope: true,
+		UID:      true,
+	})
+
+	messages := []*message.EmailMessage{}
+	for {
+		msg := fetchCmd.Next()
+		if msg == nil {
+			break
+		}
+
+		// Convert IMAP message to our domain message
+		if msg.Envelope != nil {
+			emailMsg := &message.EmailMessage{
+				AccountUUID: c.account.UUID,
+				Sender:      formatAddress(msg.Envelope.From),
+				Subject:     msg.Envelope.Subject,
+				ReceivedAt:  msg.Envelope.Date,
+				MessageID:   fmt.Sprintf("%d", msg.UID),
+				Snippet:     "", // We don't fetch body for performance
+			}
+			messages = append(messages, emailMsg)
+		}
+	}
+
+	if err := fetchCmd.Close(); err != nil {
+		return nil, fmt.Errorf("fetch failed: %w", err)
+	}
+
+	return messages, nil
+}
+
+// formatAddress formats an IMAP address list into a string
+// Returns the first address in "Name <email>" format, or just "email"
+func formatAddress(addresses []*imap.Address) string {
+	if len(addresses) == 0 {
+		return "Unknown"
+	}
+
+	addr := addresses[0]
+	email := fmt.Sprintf("%s@%s", addr.Mailbox, addr.Host)
+
+	if addr.Name != "" {
+		return fmt.Sprintf("%s <%s>", addr.Name, email)
+	}
+
+	return email
+}
+
+// Close closes the IMAP connection gracefully
+// This should be called when done with the client
+func (c *Client) Close() error {
+	if c.client == nil {
+		return nil
+	}
+
+	// Logout first (graceful disconnect)
+	if err := c.client.Logout().Wait(); err != nil {
+		// If logout fails, just close the connection
+		return c.client.Close()
+	}
+
+	return c.client.Close()
+}
+
+// Idle starts IDLE mode for real-time notifications
+//
+// IMAP IDLE allows the server to push notifications when new mail arrives
+// This avoids polling and provides instant notifications
+//
+// The returned channel will receive true when a change occurs
+// Call StopIdle() to stop IDLE mode
+//
+// Note: IDLE has a 29-minute timeout per RFC 2177
+// The client must send a new IDLE command before timeout
+func (c *Client) Idle(ctx context.Context) (<-chan bool, error) {
+	// Create channel for notifications
+	notifications := make(chan bool, 10)
+
+	// Start IDLE command
+	idleCmd := c.client.Idle()
+
+	// Listen for updates in a goroutine
+	go func() {
+		defer close(notifications)
+
+		for {
+			select {
+			case <-ctx.Done():
+				// Context cancelled, stop IDLE
+				idleCmd.Close()
+				return
+
+			default:
+				// Wait for server update
+				if err := idleCmd.Wait(); err != nil {
+					// IDLE error or connection closed
+					return
+				}
+
+				// Notify that something changed
+				select {
+				case notifications <- true:
+				default:
+					// Channel full, skip notification
+				}
+
+				// Restart IDLE (required after each update)
+				idleCmd = c.client.Idle()
+			}
+		}
+	}()
+
+	return notifications, nil
+}
+
+// StopIdle stops the current IDLE operation
+// This is handled automatically when the context is cancelled
+func (c *Client) StopIdle() error {
+	// IDLE is stopped by closing the command or cancelling context
+	// This is a no-op since we handle it in Idle()
+	return nil
+}
