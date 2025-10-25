@@ -64,13 +64,14 @@ func runStart(cmd *cobra.Command, args []string) {
 	log.Printf("Configuration loaded: %s environment", cfg.App.Environment)
 
 	// Load encryption key from environment variable
-	encryptionKey := os.Getenv("ENCRYPTION_KEY")
-	if len(encryptionKey) != 32 {
-		log.Fatalf("ENCRYPTION_KEY must be exactly 32 bytes, got %d bytes", len(encryptionKey))
+	// This handles base64-encoded keys (from openssl rand -base64 32)
+	encryptionKey, err := config.LoadEncryptionKey()
+	if err != nil {
+		log.Fatalf("Failed to load encryption key: %v", err)
 	}
 
 	// Initialize repository
-	repo, err := sqlite.NewRepository(cfg.Repository.SQLite.Path, []byte(encryptionKey))
+	repo, err := sqlite.NewRepository(cfg.Repository.SQLite.Path, encryptionKey)
 	if err != nil {
 		log.Fatalf("Failed to initialize repository: %v", err)
 	}

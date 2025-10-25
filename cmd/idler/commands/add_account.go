@@ -60,13 +60,13 @@ func runAddAccount(cmd *cobra.Command, args []string) {
 	}
 
 	// Load encryption key
-	encryptionKey := os.Getenv("ENCRYPTION_KEY")
-	if len(encryptionKey) != 32 {
-		log.Fatalf("ENCRYPTION_KEY must be exactly 32 bytes, got %d bytes", len(encryptionKey))
+	encryptionKey, err := config.LoadEncryptionKey()
+	if err != nil {
+		log.Fatalf("Failed to load encryption key: %v", err)
 	}
 
 	// Initialize repository
-	repo, err := sqlite.NewRepository(cfg.Repository.SQLite.Path, []byte(encryptionKey))
+	repo, err := sqlite.NewRepository(cfg.Repository.SQLite.Path, encryptionKey)
 	if err != nil {
 		log.Fatalf("Failed to initialize repository: %v", err)
 	}
