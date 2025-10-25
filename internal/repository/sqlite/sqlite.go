@@ -78,6 +78,19 @@ func (r *Repository) Close() error {
 	return r.db.Close()
 }
 
+// Migrate runs database migrations
+//
+// This should be called after NewRepository to ensure the schema is up to date
+// Migrations are idempotent - safe to run multiple times
+//
+// Parameters:
+//   - migrationsPath: Path to directory containing .sql migration files
+//
+// Returns error if migrations fail
+func (r *Repository) Migrate(migrationsPath string) error {
+	return RunMigrations(r.db, migrationsPath)
+}
+
 // Create inserts a new account into the database
 // It generates a UUID, encrypts credentials, and sets timestamps
 func (r *Repository) Create(ctx context.Context, acc *account.Account) (*account.Account, error) {

@@ -1,0 +1,28 @@
+# go-idler configuration file
+
+repository:
+  type: sqlite  # "sqlite" or "api"
+
+  sqlite:
+    path: ./data/accounts.db
+    migrations_path: ./migrations
+
+  # api:  # Future: HTTP API repository mode
+  #   base_url: https://example.com/api/v1
+  #   timeout: 30s
+  #   retry_attempts: 3
+
+websocket:
+  host: 0.0.0.0
+  port: 8080
+  read_timeout: 60s
+  write_timeout: 10s
+
+log:
+  level: info  # debug, info, warn, error
+  format: text  # text or json
+
+app:
+  name: go-idler
+  version: v0.1.0
+  environment: development  # development, staging, production

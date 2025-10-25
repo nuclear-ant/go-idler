@@ -7,25 +7,88 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+
+	"github.com/nuclear-ant/go-idler/internal/broadcaster"
+	"github.com/nuclear-ant/go-idler/internal/config"
+	"github.com/nuclear-ant/go-idler/internal/repository/sqlite"
+	"github.com/nuclear-ant/go-idler/internal/service"
 )
 
 // main is the entry point of the application
 func main() {
-	// Get configuration from environment variables
-	// os.Getenv returns empty string if variable doesn't exist
-	// We use a fallback value after the || operator
-	port := getEnv("WEBSOCKET_PORT", "8080")
-	logLevel := getEnv("LOG_LEVEL", "info")
+	log.Println("Starting go-idler daemon...")
 
-	// Log startup information
-	log.Printf("Starting go-idler service...")
-	log.Printf("Log level: %s", logLevel)
-	log.Printf("Listening on port: %s", port)
+	// Load configuration
+	// config.Load() uses Viper to load from config file and environment variables
+	cfg, err := config.Load(getEnv("CONFIG_PATH", "./config.yaml"))
+	if err != nil {
+		log.Fatalf("Failed to load configuration: %v", err)
+	}
 
-	// Set up HTTP routes
+	log.Printf("Configuration loaded: %s environment", cfg.App.Environment)
+
+	// Load encryption key from environment variable
+	// This is required for encrypting/decrypting account credentials
+	// Must be exactly 32 bytes for AES-256
+	encryptionKey := os.Getenv("ENCRYPTION_KEY")
+	if len(encryptionKey) != 32 {
+		log.Fatalf("ENCRYPTION_KEY must be exactly 32 bytes, got %d bytes", len(encryptionKey))
+	}
+
+	// Initialize repository
+	// This opens the SQLite database and runs migrations
+	repo, err := sqlite.NewRepository(cfg.Repository.SQLite.Path, []byte(encryptionKey))
+	if err != nil {
+		log.Fatalf("Failed to initialize repository: %v", err)
+	}
+	defer repo.Close()
+
+	log.Printf("Repository initialized: %s", cfg.Repository.SQLite.Path)
+
+	// Run migrations
+	// This ensures the database schema is up to date
+	if err := repo.Migrate(cfg.Repository.SQLite.MigrationsPath); err != nil {
+		log.Fatalf("Failed to run migrations: %v", err)
+	}
+
+	log.Println("Database migrations completed")
+
+	// Create broadcaster
+	// For now we use stdout, later we can add WebSocket
+	// Format can be "json" or "pretty" - get from config or env
+	broadcasterFormat := getEnv("BROADCASTER_FORMAT", "pretty")
+	msgBroadcaster := broadcaster.NewStdoutBroadcaster(broadcasterFormat)
+
+	log.Printf("Broadcaster initialized: stdout (%s format)", broadcasterFormat)
+
+	// Create monitor service
+	// This coordinates repository, IMAP manager, and broadcaster
+	monitorService := service.NewMonitorService(repo, msgBroadcaster)
+
+	// Start monitor service
+	// This loads active accounts and starts IMAP watchers
+	if err := monitorService.Start(); err != nil {
+		log.Fatalf("Failed to start monitor service: %v", err)
+	}
+
+	log.Printf("Monitor service started with %d active watchers", monitorService.ActiveWatcherCount())
+
+	// Set up HTTP routes for health checks
 	// http.HandleFunc registers a handler function for a given pattern
 	http.HandleFunc("/health", healthHandler)
 	http.HandleFunc("/", rootHandler)
+
+	// Start the HTTP server in a goroutine (concurrent execution)
+	// This allows the main goroutine to wait for shutdown signals
+	go func() {
+		addr := fmt.Sprintf(":%d", cfg.WebSocket.Port)
+		log.Printf("HTTP server listening on %s", addr)
+
+		// ListenAndServe blocks until the server shuts down or encounters an error
+		if err := http.ListenAndServe(addr, nil); err != nil {
+			log.Fatalf("Server failed to start: %v", err)
+		}
+	}()
 
 	// Create a channel to listen for interrupt signals (Ctrl+C, SIGTERM)
 	// This is used for graceful shutdown
@@ -37,28 +100,18 @@ func main() {
 	// SIGTERM: sent by Docker/Kubernetes when stopping container
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 
-	// Start the HTTP server in a goroutine (concurrent execution)
-	// This allows the main goroutine to wait for shutdown signals
-	go func() {
-		addr := fmt.Sprintf(":%s", port)
-		log.Printf("HTTP server listening on %s", addr)
-
-		// ListenAndServe blocks until the server shuts down or encounters an error
-		if err := http.ListenAndServe(addr, nil); err != nil {
-			log.Fatalf("Server failed to start: %v", err)
-		}
-	}()
-
 	// Block here until we receive a signal
 	// The <- operator receives a value from the channel
 	sig := <-stop
 	log.Printf("Received signal: %v. Shutting down gracefully...", sig)
 
-	// TODO: Add graceful shutdown logic here
-	// - Close database connections
-	// - Close IMAP connections
-	// - Close WebSocket connections
-	// - Wait for goroutines to finish
+	// Graceful shutdown
+	// Stop monitor service (closes IMAP watchers, broadcaster, etc.)
+	if err := monitorService.Stop(); err != nil {
+		log.Printf("Error during shutdown: %v", err)
+	}
+
+	// Repository close is handled by defer above
 
 	log.Println("Shutdown complete")
 }
