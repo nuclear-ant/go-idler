@@ -219,7 +219,6 @@ go-idler/
 - [ ] OAuth2 token refresh
 - [ ] WebSocket broadcaster
 - [ ] HTTP API for account management
-- [ ] Web UI
 - [ ] Docker deployment
 
 ## License
