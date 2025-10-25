@@ -89,13 +89,18 @@ The AccountUUID field enables clients to:
 - Extracts metadata (sender, subject, timestamp)
 - Creates EmailMessage instances
 - Manager coordinates multiple account watchers
-- Passes messages to aggregated channel for broadcasting
+- Passes messages to aggregated channel
 
-**WebSocket Package** (future):
-- Will receive EmailMessage from IMAP manager's message channel
-- Will serialize to JSON
-- Will broadcast to connected clients
+**Broadcaster Package** - See [Broadcaster Package](../packages/broadcaster.md):
+- Receives EmailMessage from service
+- Current: StdoutBroadcaster (JSON or pretty format)
+- Future: WebSocketBroadcaster
 - Discards after broadcast
+
+**MonitorService** - See [Service Package](../packages/service.md):
+- Consumes messages from IMAP manager
+- Passes to broadcaster
+- Handles errors without stopping
 
 **Client Applications**:
 - Receive EmailMessage notifications via WebSocket

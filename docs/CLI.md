@@ -1,0 +1,330 @@
+# Command-Line Interface
+
+## Overview
+
+go-idler provides a command-line interface for managing the daemon and email accounts. Built with Cobra, it offers interactive prompts for account setup and provider presets for easy configuration.
+
+**Binary**: `idler`
+
+**Framework**: [spf13/cobra](https://github.com/spf13/cobra)
+
+## Commands
+
+### idler start
+
+Start the monitoring daemon.
+
+**Usage**:
+```bash
+idler start [--config <path>]
+```
+
+**Flags**:
+- `--config, -c` - Config file path (default: `./config.yaml`)
+
+**Behavior**:
+- Loads configuration from YAML file
+- Loads encryption key from `.env` file
+- Initializes SQLite repository
+- Creates stdout broadcaster (format from env)
+- Starts IMAP monitoring for active accounts
+- Runs until interrupted (Ctrl+C)
+
+**Example**:
+```bash
+# Start with default config
+./bin/idler start
+
+# Start with custom config
+./bin/idler start --config /etc/idler/config.yaml
+```
+
+**Output**:
+- Logs to stdout
+- Message format: JSON or pretty (set via `BROADCASTER_FORMAT`)
+- Graceful shutdown on SIGINT/SIGTERM
+
+### idler add-account
+
+Interactively add a new email account.
+
+**Usage**:
+```bash
+idler add-account [--config <path>] [--active]
+```
+
+**Flags**:
+- `--config, -c` - Config file path (default: `./config.yaml`)
+- `--active` - Mark account as active immediately (default: false)
+
+**Interactive Prompts**:
+1. **Provider Selection**:
+   - Gmail
+   - Outlook/Office365
+   - Yahoo Mail
+   - Zoho Mail (Free/Standard)
+   - Custom IMAP server (for Zoho Pro, regional servers)
+
+2. **Email Address**: Your email address
+
+3. **Custom Server Details** (if "Custom" selected):
+   - IMAP host (e.g., `imappro.zoho.eu`)
+   - IMAP port (default: 993)
+   - Use TLS (default: yes)
+   - Username (default: email address)
+
+4. **Folder**: Folder to monitor (default: `INBOX`)
+
+5. **Password**: App-specific password or regular password
+
+**Provider Presets**:
+- **Gmail**: `imap.gmail.com:993`, requires app password
+- **Outlook**: `outlook.office365.com:993`, requires app password
+- **Yahoo**: `imap.mail.yahoo.com:993`, requires app password
+- **Zoho**: `imap.zoho.com:993` (Free/Standard only), requires app password
+- **Custom**: Specify all details (use for Zoho Pro, regional servers, etc.)
+
+**Output**:
+- Account UUID
+- Account status (active/inactive)
+- Activation instructions if inactive
+
+**Example**:
+```bash
+# Add account (inactive by default)
+./bin/idler add-account
+
+# Add account and activate immediately
+./bin/idler add-account --active
+```
+
+**Security Notes**:
+- Password visible during input (terminal limitation)
+- Use app-specific passwords for Gmail, Outlook, Yahoo, Zoho
+- Credentials encrypted with AES-256-GCM before storage
+
+### idler truncate-accounts
+
+Delete all accounts from database.
+
+**Usage**:
+```bash
+idler truncate-accounts [--config <path>] [--force]
+```
+
+**Flags**:
+- `--config, -c` - Config file path (default: `./config.yaml`)
+- `--force, -f` - Skip confirmation prompt
+
+**Behavior**:
+- Shows account count
+- Prompts for confirmation (unless `--force`)
+- Deletes all accounts from database
+- Reports deletion status
+
+**Example**:
+```bash
+# With confirmation
+./bin/idler truncate-accounts
+
+# Skip confirmation
+./bin/idler truncate-accounts --force
+```
+
+**Warning**: Destructive operation, cannot be undone.
+
+## Configuration
+
+### config.yaml
+
+YAML configuration file for application settings.
+
+**Location**: `./config.yaml` (default) or specified via `--config`
+
+**Structure**:
+```yaml
+repository:
+  type: sqlite
+  sqlite:
+    path: ./data/accounts.db
+    migrations_path: ./migrations
+
+log:
+  level: info
+  format: text
+
+app:
+  name: go-idler
+  version: v0.1.0
+  environment: development
+```
+
+See [Config Package](./packages/config.md) for details.
+
+### .env
+
+Environment variables for sensitive configuration.
+
+**Location**: `.env` in project root
+
+**Required Variables**:
+```bash
+# Encryption key for credentials (REQUIRED)
+# Generate with: openssl rand -base64 32
+ENCRYPTION_KEY=your-32-byte-base64-key-here
+
+# Optional: Broadcaster output format
+BROADCASTER_FORMAT=pretty  # "pretty" or "json"
+```
+
+**Loading**: Automatically loaded via godotenv in all commands
+
+## Setup
+
+### Prerequisites
+
+- Go 1.21+
+- SQLite support
+
+### Installation
+
+**Build**:
+```bash
+make build
+```
+
+**Binary Location**: `./bin/idler`
+
+### Initial Setup
+
+1. **Create config**:
+```bash
+cp config.yaml.example config.yaml
+```
+
+2. **Generate encryption key**:
+```bash
+openssl rand -base64 32 > .env
+echo "ENCRYPTION_KEY=$(cat .env)" > .env
+```
+
+3. **Add account**:
+```bash
+./bin/idler add-account
+```
+
+4. **Start daemon**:
+```bash
+./bin/idler start
+```
+
+## Account Management
+
+### Provider-Specific Notes
+
+**Gmail**:
+- IMAP: `imap.gmail.com:993`
+- Requires: App-specific password
+- Generate: Google Account → Security → 2-Step Verification → App passwords
+
+**Outlook/Office365**:
+- IMAP: `outlook.office365.com:993`
+- Requires: App-specific password
+- Generate: Microsoft Account → Security → App passwords
+
+**Yahoo**:
+- IMAP: `imap.mail.yahoo.com:993`
+- Requires: App-specific password
+- Generate: Yahoo Account → Security → Generate app password
+
+**Zoho Free/Standard**:
+- IMAP: `imap.zoho.com:993`
+- Requires: App-specific password
+- Generate: Settings → Security → App Passwords
+
+**Zoho Pro**:
+- Use "Custom IMAP server" option
+- IMAP varies by region:
+  - US: `imappro.zoho.com:993`
+  - EU: `imappro.zoho.eu:993`
+  - India: `imappro.zoho.in:993`
+
+### Account Status
+
+**Inactive** (default):
+- Added to database but not monitored
+- Must be activated manually
+- Use case: Pre-configure accounts
+
+**Active**:
+- Monitored when daemon starts
+- Receives real-time notifications
+- Set via `--active` flag or activate later
+
+### Common Workflows
+
+**Add and test**:
+```bash
+# Add account (inactive)
+./bin/idler add-account
+
+# Start daemon to test (won't monitor inactive account)
+./bin/idler start
+
+# Activate account manually in database or recreate with --active
+```
+
+**Reset and reconfigure**:
+```bash
+# Remove all accounts
+./bin/idler truncate-accounts --force
+
+# Add accounts again
+./bin/idler add-account --active
+```
+
+## Troubleshooting
+
+**Authentication Failed**:
+- Check: Using app-specific password, not regular password
+- Check: 2FA enabled and app password generated
+- Gmail: Must enable "less secure apps" if using password auth
+- Zoho Pro: Using correct regional IMAP server
+
+**ENCRYPTION_KEY Error**:
+- Check: `.env` file exists in project root
+- Check: Key is base64-encoded 32-byte value
+- Generate: `openssl rand -base64 32`
+
+**No Messages Detected**:
+- Check: Account status is "ACTIVE"
+- Check: Folder name correct (case-sensitive)
+- Check: Test email sent after daemon started (not before)
+- Check: IMAP IDLE supported by provider
+
+**Database Locked**:
+- Check: Only one `idler` process running
+- Check: No other applications using database file
+- Solution: Stop all instances, restart
+
+## Exit Codes
+
+- `0` - Success
+- `1` - Error (check stderr for details)
+
+## Logging
+
+**Log Levels** (via `log.level` in config):
+- `debug` - Verbose logging
+- `info` - Standard logging (default)
+- `warn` - Warnings only
+- `error` - Errors only
+
+**Log Format** (via `log.format` in config):
+- `text` - Human-readable (default)
+- `json` - Machine-readable
+
+**Message Output**:
+- Controlled by `BROADCASTER_FORMAT` env var
+- `pretty` - Colored, with emojis
+- `json` - JSON lines
