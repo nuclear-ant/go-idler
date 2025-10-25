@@ -95,6 +95,7 @@ func TestCreate_PasswordAuth(t *testing.T) {
 			UseTLS:   true,
 			Username: "test@example.com",
 		},
+		Folder: "INBOX",
 		Credentials: account.Credentials{
 			Type:     account.AuthTypePassword,
 			Password: "secret123",
@@ -139,6 +140,7 @@ func TestCreate_OAuth2Auth(t *testing.T) {
 			UseTLS:   true,
 			Username: "oauth@gmail.com",
 		},
+		Folder: "INBOX",
 		Credentials: account.Credentials{
 			Type:               account.AuthTypeOAuth2,
 			OAuth2AccessToken:  "access-token-123",
@@ -177,6 +179,7 @@ func TestCreate_DuplicateEmail(t *testing.T) {
 			UseTLS:   true,
 			Username: "duplicate@example.com",
 		},
+		Folder: "INBOX",
 		Credentials: account.Credentials{
 			Type:     account.AuthTypePassword,
 			Password: "secret",
@@ -209,6 +212,7 @@ func TestGetByID(t *testing.T) {
 			UseTLS:   true,
 			Username: "getbyid@example.com",
 		},
+		Folder: "INBOX",
 		Credentials: account.Credentials{
 			Type:     account.AuthTypePassword,
 			Password: "secret",
@@ -257,6 +261,7 @@ func TestGetByUUID(t *testing.T) {
 			UseTLS:   true,
 			Username: "getbyuuid@example.com",
 		},
+		Folder: "INBOX",
 		Credentials: account.Credentials{
 			Type:     account.AuthTypePassword,
 			Password: "secret",
@@ -304,6 +309,7 @@ func TestGetByEmail(t *testing.T) {
 			UseTLS:   true,
 			Username: "getbyemail@example.com",
 		},
+		Folder: "INBOX",
 		Credentials: account.Credentials{
 			Type:     account.AuthTypePassword,
 			Password: "secret",
@@ -354,6 +360,7 @@ func TestGetAll(t *testing.T) {
 				UseTLS:   true,
 				Username: email,
 			},
+			Folder: "INBOX",
 			Credentials: account.Credentials{
 				Type:     account.AuthTypePassword,
 				Password: "secret",
@@ -416,6 +423,7 @@ func TestGetActive(t *testing.T) {
 				UseTLS:   true,
 				Username: a.email,
 			},
+			Folder: "INBOX",
 			Credentials: account.Credentials{
 				Type:     account.AuthTypePassword,
 				Password: "secret",
@@ -453,6 +461,7 @@ func TestUpdate(t *testing.T) {
 			UseTLS:   true,
 			Username: "update@example.com",
 		},
+		Folder: "INBOX",
 		Credentials: account.Credentials{
 			Type:     account.AuthTypePassword,
 			Password: "old-password",
@@ -498,6 +507,7 @@ func TestUpdate_NotFound(t *testing.T) {
 			UseTLS:   true,
 			Username: "nonexistent@example.com",
 		},
+		Folder: "INBOX",
 		Credentials: account.Credentials{
 			Type:     account.AuthTypePassword,
 			Password: "secret",
@@ -526,6 +536,7 @@ func TestDelete(t *testing.T) {
 			UseTLS:   true,
 			Username: "delete@example.com",
 		},
+		Folder: "INBOX",
 		Credentials: account.Credentials{
 			Type:     account.AuthTypePassword,
 			Password: "secret",
@@ -585,6 +596,7 @@ func TestGetInactive(t *testing.T) {
 				UseTLS:   true,
 				Username: a.email,
 			},
+			Folder: "INBOX",
 			Credentials: account.Credentials{
 				Type:     account.AuthTypePassword,
 				Password: "secret",
@@ -622,6 +634,7 @@ func TestDeleteByUUID(t *testing.T) {
 			UseTLS:   true,
 			Username: "deletebyuuid@example.com",
 		},
+		Folder: "INBOX",
 		Credentials: account.Credentials{
 			Type:     account.AuthTypePassword,
 			Password: "secret",
@@ -669,6 +682,7 @@ func TestUpdateCredentials(t *testing.T) {
 			UseTLS:   true,
 			Username: "updatecreds@example.com",
 		},
+		Folder: "INBOX",
 		Credentials: account.Credentials{
 			Type:     account.AuthTypePassword,
 			Password: "old-password",
@@ -715,6 +729,7 @@ func TestUpdateCredentials_OAuth2Refresh(t *testing.T) {
 			UseTLS:   true,
 			Username: "oauth-refresh@gmail.com",
 		},
+		Folder: "INBOX",
 		Credentials: account.Credentials{
 			Type:               account.AuthTypeOAuth2,
 			OAuth2AccessToken:  "old-access-token",

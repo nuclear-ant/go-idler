@@ -94,8 +94,8 @@ func (r *Repository) Create(ctx context.Context, acc *account.Account) (*account
 
 	// Insert into database
 	query := `
-		INSERT INTO accounts (uuid, email, imap_host, imap_port, imap_use_tls, imap_username, auth_type, credentials, active)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+		INSERT INTO accounts (uuid, email, imap_host, imap_port, imap_use_tls, imap_username, folder, auth_type, credentials, active)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	`
 
 	result, err := r.db.ExecContext(
@@ -107,6 +107,7 @@ func (r *Repository) Create(ctx context.Context, acc *account.Account) (*account
 		acc.IMAPConfig.Port,
 		acc.IMAPConfig.UseTLS,
 		acc.IMAPConfig.Username,
+		acc.Folder,
 		string(acc.Credentials.Type),
 		encryptedCreds,
 		acc.Active,
@@ -132,7 +133,7 @@ func (r *Repository) Create(ctx context.Context, acc *account.Account) (*account
 // GetByID retrieves an account by its internal ID
 func (r *Repository) GetByID(ctx context.Context, id int64) (*account.Account, error) {
 	query := `
-		SELECT id, uuid, email, imap_host, imap_port, imap_use_tls, imap_username, auth_type, credentials, active, created_at, updated_at
+		SELECT id, uuid, email, imap_host, imap_port, imap_use_tls, imap_username, folder, auth_type, credentials, active, created_at, updated_at
 		FROM accounts
 		WHERE id = ?
 	`
@@ -144,7 +145,7 @@ func (r *Repository) GetByID(ctx context.Context, id int64) (*account.Account, e
 // GetByUUID retrieves an account by its public UUID
 func (r *Repository) GetByUUID(ctx context.Context, uuid string) (*account.Account, error) {
 	query := `
-		SELECT id, uuid, email, imap_host, imap_port, imap_use_tls, imap_username, auth_type, credentials, active, created_at, updated_at
+		SELECT id, uuid, email, imap_host, imap_port, imap_use_tls, imap_username, folder, auth_type, credentials, active, created_at, updated_at
 		FROM accounts
 		WHERE uuid = ?
 	`
@@ -156,7 +157,7 @@ func (r *Repository) GetByUUID(ctx context.Context, uuid string) (*account.Accou
 // GetByEmail retrieves an account by its email address
 func (r *Repository) GetByEmail(ctx context.Context, email string) (*account.Account, error) {
 	query := `
-		SELECT id, uuid, email, imap_host, imap_port, imap_use_tls, imap_username, auth_type, credentials, active, created_at, updated_at
+		SELECT id, uuid, email, imap_host, imap_port, imap_use_tls, imap_username, folder, auth_type, credentials, active, created_at, updated_at
 		FROM accounts
 		WHERE email = ?
 	`
@@ -168,7 +169,7 @@ func (r *Repository) GetByEmail(ctx context.Context, email string) (*account.Acc
 // GetAll retrieves all accounts from the database
 func (r *Repository) GetAll(ctx context.Context) ([]*account.Account, error) {
 	query := `
-		SELECT id, uuid, email, imap_host, imap_port, imap_use_tls, imap_username, auth_type, credentials, active, created_at, updated_at
+		SELECT id, uuid, email, imap_host, imap_port, imap_use_tls, imap_username, folder, auth_type, credentials, active, created_at, updated_at
 		FROM accounts
 		ORDER BY created_at DESC
 	`
@@ -185,7 +186,7 @@ func (r *Repository) GetAll(ctx context.Context) ([]*account.Account, error) {
 // GetActive retrieves all active accounts
 func (r *Repository) GetActive(ctx context.Context) ([]*account.Account, error) {
 	query := `
-		SELECT id, uuid, email, imap_host, imap_port, imap_use_tls, imap_username, auth_type, credentials, active, created_at, updated_at
+		SELECT id, uuid, email, imap_host, imap_port, imap_use_tls, imap_username, folder, auth_type, credentials, active, created_at, updated_at
 		FROM accounts
 		WHERE active = 1
 		ORDER BY created_at DESC
@@ -203,7 +204,7 @@ func (r *Repository) GetActive(ctx context.Context) ([]*account.Account, error) 
 // GetInactive retrieves all inactive accounts
 func (r *Repository) GetInactive(ctx context.Context) ([]*account.Account, error) {
 	query := `
-		SELECT id, uuid, email, imap_host, imap_port, imap_use_tls, imap_username, auth_type, credentials, active, created_at, updated_at
+		SELECT id, uuid, email, imap_host, imap_port, imap_use_tls, imap_username, folder, auth_type, credentials, active, created_at, updated_at
 		FROM accounts
 		WHERE active = 0
 		ORDER BY created_at DESC
@@ -229,7 +230,7 @@ func (r *Repository) Update(ctx context.Context, acc *account.Account) (*account
 
 	query := `
 		UPDATE accounts
-		SET email = ?, imap_host = ?, imap_port = ?, imap_use_tls = ?, imap_username = ?, auth_type = ?, credentials = ?, active = ?
+		SET email = ?, imap_host = ?, imap_port = ?, imap_use_tls = ?, imap_username = ?, folder = ?, auth_type = ?, credentials = ?, active = ?
 		WHERE id = ?
 	`
 
@@ -241,6 +242,7 @@ func (r *Repository) Update(ctx context.Context, acc *account.Account) (*account
 		acc.IMAPConfig.Port,
 		acc.IMAPConfig.UseTLS,
 		acc.IMAPConfig.Username,
+		acc.Folder,
 		string(acc.Credentials.Type),
 		encryptedCreds,
 		acc.Active,
@@ -347,6 +349,7 @@ func (r *Repository) scanAccount(row interface {
 		imapPort        int
 		imapUseTLS      bool
 		imapUsername    string
+		folder          string
 		authType        string
 		encryptedCreds  string
 		active          bool
@@ -363,6 +366,7 @@ func (r *Repository) scanAccount(row interface {
 		&imapPort,
 		&imapUseTLS,
 		&imapUsername,
+		&folder,
 		&authType,
 		&encryptedCreds,
 		&active,
@@ -404,6 +408,7 @@ func (r *Repository) scanAccount(row interface {
 			UseTLS:   imapUseTLS,
 			Username: imapUsername,
 		},
+		Folder:      folder,
 		Credentials: *creds,
 		Active:      active,
 		CreatedAt:   createdAtTime,
@@ -427,6 +432,7 @@ func (r *Repository) scanAccounts(rows *sql.Rows) ([]*account.Account, error) {
 			imapPort        int
 			imapUseTLS      bool
 			imapUsername    string
+			folder          string
 			authType        string
 			encryptedCreds  string
 			active          bool
@@ -442,6 +448,7 @@ func (r *Repository) scanAccounts(rows *sql.Rows) ([]*account.Account, error) {
 			&imapPort,
 			&imapUseTLS,
 			&imapUsername,
+			&folder,
 			&authType,
 			&encryptedCreds,
 			&active,
@@ -479,6 +486,7 @@ func (r *Repository) scanAccounts(rows *sql.Rows) ([]*account.Account, error) {
 				UseTLS:   imapUseTLS,
 				Username: imapUsername,
 			},
+			Folder:      folder,
 			Credentials: *creds,
 			Active:      active,
 			CreatedAt:   createdAtTime,

@@ -18,6 +18,9 @@ CREATE TABLE IF NOT EXISTS accounts (
     imap_use_tls BOOLEAN NOT NULL DEFAULT 1,
     imap_username TEXT NOT NULL,
 
+    -- IMAP folder/mailbox to monitor (e.g., INBOX, Sent, [Gmail]/All Mail)
+    folder TEXT NOT NULL DEFAULT 'INBOX',
+
     -- Authentication type: 'password', 'app_password', or 'oauth2'
     auth_type TEXT NOT NULL CHECK(auth_type IN ('password', 'app_password', 'oauth2')),
 

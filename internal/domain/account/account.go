@@ -40,6 +40,12 @@ type Account struct {
 	// This is a value object - it's embedded as a complete unit
 	IMAPConfig IMAPConfig
 
+	// Folder is the IMAP folder/mailbox to monitor
+	// Default: "INBOX" (case-insensitive per IMAP spec)
+	// Examples: "INBOX", "Sent", "Archive", "[Gmail]/All Mail"
+	// The IMAP server will validate if the folder exists
+	Folder string
+
 	// Credentials contains the authentication information
 	// This is also a value object
 	// The password/tokens should be encrypted before storing in the database
@@ -66,7 +72,12 @@ var (
 	ErrInvalidUUID        = errors.New("invalid UUID format")
 	ErrInvalidIMAPConfig  = errors.New("invalid IMAP configuration")
 	ErrInvalidCredentials = errors.New("invalid credentials")
+	ErrEmptyFolder        = errors.New("folder cannot be empty")
+	ErrFolderTooLong      = errors.New("folder name exceeds 255 characters")
 )
+
+// MaxFolderNameLength is the maximum allowed length for folder names
+const MaxFolderNameLength = 255
 
 // Validate checks if the account is valid
 // This ensures business rules are enforced
@@ -84,6 +95,18 @@ func (a *Account) Validate() error {
 		if _, err := uuid.Parse(a.UUID); err != nil {
 			return ErrInvalidUUID
 		}
+	}
+
+	// Folder is required
+	// Note: We use strings.TrimSpace to check for empty/whitespace-only folders
+	// This prevents folders like "  " from being valid
+	if len(a.Folder) == 0 {
+		return ErrEmptyFolder
+	}
+
+	// Folder length validation
+	if len(a.Folder) > MaxFolderNameLength {
+		return ErrFolderTooLong
 	}
 
 	// Validate the IMAP configuration
@@ -159,6 +182,7 @@ func NewAccount(email string, imapConfig IMAPConfig, credentials Credentials) (*
 	account := &Account{
 		Email:       email,
 		IMAPConfig:  imapConfig,
+		Folder:      "INBOX", // Default to INBOX
 		Credentials: credentials,
 		Active:      false, // Start inactive by default for safety
 		// ID, UUID, CreatedAt, UpdatedAt will be set by the repository when persisting
@@ -180,6 +204,7 @@ func NewAccount(email string, imapConfig IMAPConfig, credentials Credentials) (*
 type AccountBuilder struct {
 	email       string
 	imapConfig  IMAPConfig
+	folder      string
 	credentials Credentials
 	active      bool
 }
@@ -187,7 +212,8 @@ type AccountBuilder struct {
 // NewAccountBuilder creates a new AccountBuilder
 func NewAccountBuilder() *AccountBuilder {
 	return &AccountBuilder{
-		active: false, // Default to inactive
+		folder: "INBOX", // Default to INBOX
+		active: false,   // Default to inactive
 	}
 }
 
@@ -202,6 +228,12 @@ func (b *AccountBuilder) WithEmail(email string) *AccountBuilder {
 // WithIMAPConfig sets the IMAP configuration
 func (b *AccountBuilder) WithIMAPConfig(config IMAPConfig) *AccountBuilder {
 	b.imapConfig = config
+	return b
+}
+
+// WithFolder sets the IMAP folder to monitor
+func (b *AccountBuilder) WithFolder(folder string) *AccountBuilder {
+	b.folder = folder
 	return b
 }
 
@@ -223,6 +255,7 @@ func (b *AccountBuilder) Build() (*Account, error) {
 	account := &Account{
 		Email:       b.email,
 		IMAPConfig:  b.imapConfig,
+		Folder:      b.folder,
 		Credentials: b.credentials,
 		Active:      b.active,
 	}

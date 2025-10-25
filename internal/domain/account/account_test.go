@@ -40,6 +40,7 @@ func TestAccount_Validate(t *testing.T) {
 			account: Account{
 				Email:       "user@example.com",
 				IMAPConfig:  validConfig(),
+				Folder:      "INBOX",
 				Credentials: validCreds(),
 			},
 			wantErr: nil,
@@ -50,6 +51,7 @@ func TestAccount_Validate(t *testing.T) {
 				UUID:        uuid.New().String(),
 				Email:       "user@example.com",
 				IMAPConfig:  validConfig(),
+				Folder:      "INBOX",
 				Credentials: validCreds(),
 			},
 			wantErr: nil,
@@ -59,6 +61,7 @@ func TestAccount_Validate(t *testing.T) {
 			account: Account{
 				Email:       "", // Invalid
 				IMAPConfig:  validConfig(),
+				Folder:      "INBOX",
 				Credentials: validCreds(),
 			},
 			wantErr: ErrEmptyEmail,
@@ -69,6 +72,7 @@ func TestAccount_Validate(t *testing.T) {
 				UUID:        "not-a-valid-uuid", // Invalid UUID
 				Email:       "user@example.com",
 				IMAPConfig:  validConfig(),
+				Folder:      "INBOX",
 				Credentials: validCreds(),
 			},
 			wantErr: ErrInvalidUUID,
@@ -83,6 +87,7 @@ func TestAccount_Validate(t *testing.T) {
 					UseTLS:   true,
 					Username: "user",
 				},
+				Folder:      "INBOX",
 				Credentials: validCreds(),
 			},
 			wantErr: ErrInvalidIMAPConfig,
@@ -92,6 +97,7 @@ func TestAccount_Validate(t *testing.T) {
 			account: Account{
 				Email:      "user@example.com",
 				IMAPConfig: validConfig(),
+				Folder:     "INBOX",
 				Credentials: Credentials{
 					Type:     AuthTypePassword,
 					Password: "", // Invalid - empty password
