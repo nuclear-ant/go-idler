@@ -125,17 +125,59 @@ func (m *Manager) StopWatcher(accountUUID string) {
 	}
 }
 
+// accountChanged checks if account configuration changed in a way that requires watcher restart
+//
+// This function compares critical fields that affect IMAP connection:
+//   - Folder: Different mailbox to monitor
+//   - IMAPConfig.Host: Different IMAP server
+//   - IMAPConfig.Port: Different server port
+//   - IMAPConfig.UseTLS: Security mode changed
+//   - Credentials.Password: Authentication changed
+//   - Credentials.OAuth2AccessToken: OAuth2 token changed
+//
+// Returns true if any of these fields differ, meaning the watcher needs to be restarted.
+// Returns false if unchanged, meaning the existing watcher can continue running.
+func accountChanged(old, new *account.Account) bool {
+	// Check folder change
+	if old.Folder != new.Folder {
+		return true
+	}
+
+	// Check IMAP configuration changes
+	if old.IMAPConfig.Host != new.IMAPConfig.Host {
+		return true
+	}
+	if old.IMAPConfig.Port != new.IMAPConfig.Port {
+		return true
+	}
+	if old.IMAPConfig.UseTLS != new.IMAPConfig.UseTLS {
+		return true
+	}
+
+	// Check credential changes
+	if old.Credentials.Password != new.Credentials.Password {
+		return true
+	}
+	if old.Credentials.OAuth2AccessToken != new.Credentials.OAuth2AccessToken {
+		return true
+	}
+
+	// No significant changes detected
+	return false
+}
+
 // SyncWatchers synchronizes watchers with a list of active accounts
 //
 // This is the recommended way to manage watchers:
 //  1. Fetch all active accounts from the repository
 //  2. Call SyncWatchers with the list
-//  3. The manager will start/stop watchers as needed
+//  3. The manager will start/stop/restart watchers as needed
 //
 // Process:
-//   - Starts watchers for new active accounts
-//   - Stops watchers for accounts no longer in the list
-//   - Leaves existing watchers untouched if unchanged
+//   - Stops watchers for accounts no longer in the list (removed/deactivated)
+//   - Starts watchers for new active accounts (added/activated)
+//   - Restarts watchers for accounts with changed configuration (folder, credentials, etc.)
+//   - Leaves unchanged watchers running (0ms downtime for unchanged accounts)
 //
 // Parameters:
 //   - accounts: List of accounts that should be monitored
@@ -161,17 +203,32 @@ func (m *Manager) SyncWatchers(accounts []*account.Account) error {
 		}
 	}
 
-	// Start watchers for new accounts
+	// Process desired accounts: start new or restart changed
 	for uuid, acc := range desired {
-		if _, ok := m.watchers[uuid]; !ok {
-			// Start new watcher (unlock first to avoid deadlock)
+		existing, exists := m.watchers[uuid]
+
+		if !exists {
+			// New account - start watcher
 			m.mu.Unlock()
 			if err := m.StartWatcher(acc); err != nil {
 				m.mu.Lock()
 				return fmt.Errorf("failed to start watcher for %s: %w", acc.Email, err)
 			}
 			m.mu.Lock()
+		} else if accountChanged(existing.account, acc) {
+			// Account configuration changed - restart watcher
+			log.Printf("[Manager] Account %s configuration changed, restarting watcher", acc.Email)
+			existing.Stop()
+			delete(m.watchers, uuid)
+
+			m.mu.Unlock()
+			if err := m.StartWatcher(acc); err != nil {
+				m.mu.Lock()
+				return fmt.Errorf("failed to restart watcher for %s: %w", acc.Email, err)
+			}
+			m.mu.Lock()
 		}
+		// else: Account unchanged - keep existing watcher running (0ms downtime)
 	}
 
 	log.Printf("[Manager] Synced watchers: %d active", len(m.watchers))

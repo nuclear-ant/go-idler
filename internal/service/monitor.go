@@ -216,3 +216,47 @@ func (s *MonitorService) Stop() error {
 func (s *MonitorService) ActiveWatcherCount() int {
 	return s.imapManager.ActiveWatcherCount()
 }
+
+// Reload re-reads account configuration from database and synchronizes watchers
+//
+// This method enables hot reload of account configuration without process restart.
+// It's called when the daemon receives a SIGHUP signal.
+//
+// Process:
+//  1. Query database for all active accounts
+//  2. Pass account list to IMAP manager to sync watchers
+//  3. Manager compares desired state (from DB) with current state (running watchers)
+//  4. Manager adjusts watchers: start new, stop removed, restart changed
+//  5. Log reload outcome
+//
+// Returns error if database read or watcher sync fails.
+// On error, existing watchers continue running (fail-safe behavior).
+func (s *MonitorService) Reload() error {
+	startTime := time.Now()
+	watcherCountBefore := s.imapManager.ActiveWatcherCount()
+
+	log.Println("========================================")
+	log.Printf("[MonitorService] Reloading configuration (current watchers: %d)...", watcherCountBefore)
+	log.Println("========================================")
+
+	// Re-read active accounts from database
+	accounts, err := s.repo.GetActive(s.ctx)
+	if err != nil {
+		return fmt.Errorf("failed to load active accounts: %w", err)
+	}
+
+	log.Printf("[MonitorService] Loaded %d active accounts from database", len(accounts))
+
+	// Delegate to IMAP manager to sync watchers
+	// This will start new watchers, stop removed ones, and restart changed ones
+	if err := s.imapManager.SyncWatchers(accounts); err != nil {
+		return fmt.Errorf("failed to sync watchers: %w", err)
+	}
+
+	watcherCountAfter := s.imapManager.ActiveWatcherCount()
+	duration := time.Since(startTime)
+	log.Printf("[MonitorService] Reload complete: %d → %d watchers (duration: %v)",
+		watcherCountBefore, watcherCountAfter, duration)
+
+	return nil
+}

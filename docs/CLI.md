@@ -103,6 +103,219 @@ idler add-account [--config <path>] [--active]
 - Use app-specific passwords for Gmail, Outlook, Yahoo, Zoho
 - Credentials encrypted with AES-256-GCM before storage
 
+### idler activate
+
+Activate an inactive email account to start monitoring it.
+
+**Usage**:
+```bash
+idler activate [email or UUID] [--config <path>]
+```
+
+**Arguments**:
+- `email or UUID` - Account identifier (optional, prompts if not provided)
+
+**Flags**:
+- `--config, -c` - Config file path (default: `./config.yaml`)
+
+**Behavior**:
+- Loads account from database by email or UUID
+- Sets account status to ACTIVE
+- Notifies daemon to start monitoring (if running)
+- Works offline (changes apply on next daemon start)
+
+**Hot Reload**:
+- If daemon is running, sends SIGHUP signal
+- Daemon starts new IMAP watcher immediately
+- No daemon restart required
+
+**Example**:
+```bash
+# Activate by email
+./bin/idler activate user@example.com
+
+# Activate by UUID
+./bin/idler activate 550e8400-e29b-41d4-a716-446655440000
+
+# Interactive prompt
+./bin/idler activate
+```
+
+**Output**:
+```
+✓ Account activated successfully!
+  Email: user@example.com
+  Status: ACTIVE (will be monitored)
+✓ Daemon reloaded - account monitoring started
+```
+
+### idler deactivate
+
+Deactivate an active email account to stop monitoring it.
+
+**Usage**:
+```bash
+idler deactivate [email or UUID] [--config <path>]
+```
+
+**Arguments**:
+- `email or UUID` - Account identifier (optional, prompts if not provided)
+
+**Flags**:
+- `--config, -c` - Config file path (default: `./config.yaml`)
+
+**Behavior**:
+- Loads account from database by email or UUID
+- Sets account status to INACTIVE
+- Notifies daemon to stop monitoring (if running)
+- Account remains in database (can be reactivated)
+- Works offline (changes apply on next daemon start)
+
+**Hot Reload**:
+- If daemon is running, sends SIGHUP signal
+- Daemon stops IMAP watcher immediately
+- Other watchers continue without interruption
+
+**Example**:
+```bash
+# Deactivate by email
+./bin/idler deactivate user@example.com
+
+# Interactive prompt
+./bin/idler deactivate
+```
+
+**Output**:
+```
+✓ Account deactivated successfully!
+  Email: user@example.com
+  Status: INACTIVE (will not be monitored)
+✓ Daemon reloaded - account monitoring stopped
+
+To reactivate this account:
+  idler activate user@example.com
+```
+
+### idler update-account
+
+Update settings for an existing email account.
+
+**Usage**:
+```bash
+idler update-account [email or UUID] --folder <name> [--config <path>]
+```
+
+**Arguments**:
+- `email or UUID` - Account identifier (optional, prompts if not provided)
+
+**Flags**:
+- `--config, -c` - Config file path (default: `./config.yaml`)
+- `--folder` - Change monitored folder (e.g., INBOX, Sent, Archive)
+
+**Behavior**:
+- Loads account from database by email or UUID
+- Updates specified settings
+- Validates changes before saving
+- Notifies daemon to restart watcher with new settings (if active and running)
+- Works offline (changes apply on next daemon start)
+
+**Hot Reload**:
+- If daemon is running and account is active, sends SIGHUP signal
+- Daemon restarts watcher with new folder
+- Other watchers continue without interruption
+- Connection to new folder typically completes within 2 seconds
+
+**Example**:
+```bash
+# Change monitored folder
+./bin/idler update-account user@example.com --folder Sent
+
+# Interactive prompt
+./bin/idler update-account
+
+# Change to Gmail "All Mail" folder
+./bin/idler update-account user@gmail.com --folder "[Gmail]/All Mail"
+```
+
+**Output**:
+```
+✓ Account updated successfully!
+  Email: user@example.com
+
+Changes:
+  • Folder: INBOX → Sent
+✓ Daemon reloaded - watcher restarted with new settings
+```
+
+**Common Folders**:
+- Standard: `INBOX`, `Sent`, `Drafts`, `Trash`, `Archive`
+- Gmail: `[Gmail]/All Mail`, `[Gmail]/Sent Mail`, `[Gmail]/Trash`
+- Outlook: `Sent Items`, `Deleted Items`
+
+**Error Handling**:
+- Invalid folder names trigger IMAP connection errors
+- Watcher automatically retries with exponential backoff
+- Daemon logs clear error messages
+
+### idler remove-account
+
+Permanently remove an email account from the database.
+
+**Usage**:
+```bash
+idler remove-account [email or UUID] [--config <path>] [--force]
+```
+
+**Arguments**:
+- `email or UUID` - Account identifier (optional, prompts if not provided)
+
+**Flags**:
+- `--config, -c` - Config file path (default: `./config.yaml`)
+- `--force` - Skip confirmation prompt
+
+**Behavior**:
+- Loads account from database by email or UUID
+- Displays account details
+- Prompts for confirmation (unless `--force`)
+- Permanently deletes account from database
+- Notifies daemon to stop monitoring (if active and running)
+- Works offline (changes apply on next daemon start)
+
+**Hot Reload**:
+- If daemon is running and account is active, sends SIGHUP signal
+- Daemon stops IMAP watcher immediately
+- Other watchers continue without interruption
+
+**Example**:
+```bash
+# Remove with confirmation prompt
+./bin/idler remove-account user@example.com
+
+# Skip confirmation
+./bin/idler remove-account user@example.com --force
+
+# Interactive prompt
+./bin/idler remove-account
+```
+
+**Output**:
+```
+⚠️  Account to be removed:
+  Email: user@example.com
+  UUID: 550e8400-e29b-41d4-a716-446655440000
+  Folder: INBOX
+  Status: ACTIVE (currently monitored)
+  IMAP: imap.gmail.com:993
+
+This will permanently delete the account. Continue? [y/N]: y
+
+✓ Account removed successfully!
+  Email: user@example.com
+✓ Daemon reloaded - account monitoring stopped
+```
+
+**Warning**: Permanent deletion, cannot be undone. The account can be re-added with `idler add-account`.
+
 ### idler truncate-accounts
 
 Delete all accounts from database.

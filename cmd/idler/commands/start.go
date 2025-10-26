@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 
 	"github.com/joho/godotenv"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/nuclear-ant/go-idler/internal/broadcaster"
 	"github.com/nuclear-ant/go-idler/internal/config"
+	"github.com/nuclear-ant/go-idler/internal/daemon"
 	"github.com/nuclear-ant/go-idler/internal/repository/sqlite"
 	"github.com/nuclear-ant/go-idler/internal/service"
 )
@@ -28,7 +30,16 @@ The daemon will:
   2. Connect to the SQLite database
   3. Start IMAP watchers for all active accounts
   4. Broadcast incoming emails to stdout (or WebSocket in future)
-  5. Run until stopped with Ctrl+C or SIGTERM`,
+  5. Write PID file to ~/.idler/daemon.pid for hot reload
+  6. Listen for SIGHUP signal to reload configuration
+  7. Run until stopped with Ctrl+C or SIGTERM
+
+Hot Reload:
+  The daemon supports zero-downtime configuration updates via SIGHUP.
+  CLI commands (activate, deactivate, update-account, etc.) automatically
+  trigger reload when daemon is running. No restart required.
+
+  PID file location: ~/.idler/daemon.pid (fallback: /tmp/idler-$USER.pid)`,
 	Run: runStart,
 }
 
@@ -108,6 +119,68 @@ func runStart(cmd *cobra.Command, args []string) {
 
 	log.Printf("Monitor service started with %d active watchers", monitorService.ActiveWatcherCount())
 
+	// Write PID file for reload signaling
+	pidFile := daemon.GetPIDFile()
+	if err := daemon.WritePIDFile(pidFile, os.Getpid()); err != nil {
+		log.Printf("[Daemon] Warning: Could not write PID file: %v", err)
+		log.Printf("[Daemon] Hot reload via SIGHUP will not work")
+	} else {
+		log.Printf("[Daemon] PID file: %s (PID: %d)", pidFile, os.Getpid())
+	}
+	defer os.Remove(pidFile)
+
+	// Setup SIGHUP handler for configuration reload
+	sigReload := make(chan os.Signal, 1)
+	signal.Notify(sigReload, syscall.SIGHUP)
+
+	// Reload state management for concurrent signals
+	var (
+		reloadMu      sync.Mutex
+		reloadPending bool
+		reloading     bool
+	)
+
+	// Handle SIGHUP in goroutine
+	go func() {
+		for range sigReload {
+			reloadMu.Lock()
+			if reloading {
+				// Already reloading, set pending flag
+				reloadPending = true
+				reloadMu.Unlock()
+				log.Println("[Daemon] Reload already in progress, marked as pending")
+				continue
+			}
+			reloading = true
+			reloadMu.Unlock()
+
+			log.Println("========================================")
+			log.Println("[Daemon] Received SIGHUP signal")
+			log.Println("[Daemon] Reloading account configuration...")
+			log.Println("========================================")
+
+			if err := monitorService.Reload(); err != nil {
+				log.Printf("[Daemon] Reload failed: %v", err)
+			} else {
+				log.Printf("[Daemon] Reload successful: %d watchers active",
+					monitorService.ActiveWatcherCount())
+			}
+
+			// Check if another reload is needed
+			reloadMu.Lock()
+			reloading = false
+			needsReload := reloadPending
+			reloadPending = false
+			reloadMu.Unlock()
+
+			if needsReload {
+				log.Println("[Daemon] Triggering pending reload...")
+				// Send signal to self to trigger reload
+				syscall.Kill(syscall.Getpid(), syscall.SIGHUP)
+			}
+		}
+	}()
+
 	// Set up HTTP routes for health checks
 	http.HandleFunc("/health", healthHandler)
 	http.HandleFunc("/", rootHandler)
@@ -122,7 +195,7 @@ func runStart(cmd *cobra.Command, args []string) {
 		}
 	}()
 
-	// Wait for interrupt signal
+	// Wait for interrupt signal (SIGINT, SIGTERM)
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 

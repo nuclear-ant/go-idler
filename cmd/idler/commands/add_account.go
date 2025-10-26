@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/nuclear-ant/go-idler/internal/config"
+	"github.com/nuclear-ant/go-idler/internal/daemon"
 	"github.com/nuclear-ant/go-idler/internal/domain/account"
 	"github.com/nuclear-ant/go-idler/internal/repository/sqlite"
 )
@@ -247,11 +248,28 @@ func runAddAccount(cmd *cobra.Command, args []string) {
 		return "INACTIVE (will not be monitored)"
 	}())
 
+	// Notify daemon to reload if account is active
+	if savedAcc.Active {
+		pidFile := daemon.GetPIDFile()
+		// Check if daemon is actually running before sending signal
+		pid, pidErr := daemon.ReadPID(pidFile)
+		daemonRunning := pidErr == nil && daemon.IsRunning(pid)
+
+		if err := daemon.SendReload(pidFile); err != nil {
+			// Unexpected error during signal delivery
+			fmt.Printf("\nNote: Failed to notify daemon: %v\n", err)
+			fmt.Println("      Daemon will pick up changes on next start")
+		} else if daemonRunning {
+			// Daemon was running and signal sent successfully
+			fmt.Println("✓ Daemon reloaded - account monitoring started")
+		} else {
+			// Daemon not running (graceful case)
+			fmt.Println("\nNote: Daemon not running. Changes will apply on next start.")
+		}
+	}
+
 	if !savedAcc.Active {
 		fmt.Println("\nTo start monitoring this account:")
 		fmt.Printf("  idler activate %s\n", savedAcc.Email)
-	} else {
-		fmt.Println("\nRestart the daemon to start monitoring:")
-		fmt.Println("  idler start")
 	}
 }

@@ -4,7 +4,7 @@
 
 ## Summary
 
-Enable hot reload of account configuration without daemon restart. Use Unix signals (SIGHUP) for SQLite, with future Redis pub/sub support through repository abstraction. Daemon detects database changes and adjusts watchers dynamically, maintaining zero downtime for unchanged accounts.
+Enable hot reload of account configuration without daemon restart. Use SIGHUP signal for reload notification, with per-user daemon model (`~/.idler/daemon.pid` or `/tmp/idler-$USER.pid` fallback). Daemon detects database changes and adjusts watchers dynamically using "reload pending" flag for concurrent signals, maintaining zero downtime for unchanged accounts. Validate process identity via `/proc/<pid>/cmdline` to prevent stale PID reuse attacks.
 
 ## Technical Context
 
@@ -149,8 +149,8 @@ func accountChanged(old, new *account.Account) bool {
 
 ```go
 // Write PID file
-pidFile := "./idler.pid"
-if err := os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0644); err != nil {
+pidFile := daemon.GetPIDFile()
+if err := os.WriteFile(pidFile, []byte(fmt.Sprint(os.Getpid())), 0600); err != nil {
     log.Printf("Warning: could not write PID file: %v", err)
 } else {
     log.Printf("PID file written: %s (PID: %d)", pidFile, os.Getpid())
@@ -161,9 +161,27 @@ defer os.Remove(pidFile)
 sigReload := make(chan os.Signal, 1)
 signal.Notify(sigReload, syscall.SIGHUP)
 
+// Reload state management
+var (
+    reloadMu      sync.Mutex
+    reloadPending bool
+    reloading     bool
+)
+
 // Handle SIGHUP in goroutine
 go func() {
     for range sigReload {
+        reloadMu.Lock()
+        if reloading {
+            // Already reloading, set pending flag
+            reloadPending = true
+            reloadMu.Unlock()
+            log.Println("[Daemon] Reload already in progress, marked as pending")
+            continue
+        }
+        reloading = true
+        reloadMu.Unlock()
+
         log.Println("========================================")
         log.Println("[Daemon] Received SIGHUP signal")
         log.Println("[Daemon] Reloading account configuration...")
@@ -174,6 +192,19 @@ go func() {
         } else {
             log.Printf("[Daemon] Reload complete: %d watchers active",
                 monitorService.ActiveWatcherCount())
+        }
+
+        // Check if another reload is needed
+        reloadMu.Lock()
+        reloading = false
+        needsReload := reloadPending
+        reloadPending = false
+        reloadMu.Unlock()
+
+        if needsReload {
+            log.Println("[Daemon] Triggering pending reload...")
+            // Send signal to self to trigger reload
+            syscall.Kill(syscall.Getpid(), syscall.SIGHUP)
         }
     }
 }()
@@ -196,7 +227,18 @@ import (
     "syscall"
 )
 
-const DefaultPIDFile = "./idler.pid"
+// GetPIDFile returns the PID file path with fallback logic
+func GetPIDFile() string {
+    homeDir, err := os.UserHomeDir()
+    if err == nil {
+        idlerDir := filepath.Join(homeDir, ".idler")
+        if err := os.MkdirAll(idlerDir, 0700); err == nil {
+            return filepath.Join(idlerDir, "daemon.pid")
+        }
+    }
+    // Fallback to /tmp if home directory unavailable
+    return filepath.Join("/tmp", fmt.Sprintf("idler-%s.pid", os.Getenv("USER")))
+}
 
 // ReadPID reads the PID from the PID file
 func ReadPID(pidFile string) (int, error) {
@@ -214,16 +256,18 @@ func ReadPID(pidFile string) (int, error) {
     return pid, nil
 }
 
-// IsRunning checks if a process with the given PID is running
+// IsRunning checks if a process with the given PID is running and is idler daemon
 func IsRunning(pid int) bool {
-    process, err := os.FindProcess(pid)
+    // Read /proc/<pid>/cmdline to validate it's our process
+    cmdlinePath := fmt.Sprintf("/proc/%d/cmdline", pid)
+    data, err := os.ReadFile(cmdlinePath)
     if err != nil {
-        return false
+        return false // Process doesn't exist or not accessible
     }
 
-    // Signal 0 doesn't send signal, just checks if process exists
-    err = process.Signal(syscall.Signal(0))
-    return err == nil
+    // Check if cmdline contains "idler"
+    cmdline := string(data)
+    return strings.Contains(cmdline, "idler")
 }
 
 // SendReload sends SIGHUP to the daemon process
@@ -270,7 +314,8 @@ if err := repo.Update(ctx, account); err != nil {
 fmt.Println("✓ Account updated")
 
 // Trigger daemon reload
-if err := daemon.SendReload(daemon.DefaultPIDFile); err != nil {
+pidFile := daemon.GetPIDFile()
+if err := daemon.SendReload(pidFile); err != nil {
     fmt.Printf("Note: Daemon not running or failed to reload: %v\n", err)
 } else {
     fmt.Println("✓ Daemon reloaded")
@@ -283,18 +328,20 @@ if err := daemon.SendReload(daemon.DefaultPIDFile); err != nil {
 
 1. User runs: `idler add-account --active`
 2. CLI creates account in database (Active=true)
-3. CLI reads PID from `./idler.pid` → 12345
-4. CLI sends: `kill(12345, SIGHUP)`
-5. OS kernel delivers SIGHUP to process 12345
-6. Go runtime sends to sigReload channel
-7. Handler goroutine receives signal
-8. Handler calls `monitorService.Reload()`
-9. Reload calls `repo.GetActive()` → gets new account
-10. Reload calls `manager.SyncWatchers(accounts)`
-11. Manager detects new UUID
-12. Manager starts new watcher goroutine
-13. Watcher connects to IMAP server
-14. Logs: "Monitoring 2 accounts"
+3. CLI reads PID from `~/.idler/daemon.pid` → 12345
+4. CLI validates process: reads `/proc/12345/cmdline`, confirms "idler"
+5. CLI sends: `kill(12345, SIGHUP)`
+6. OS kernel delivers SIGHUP to process 12345
+7. Go runtime sends to sigReload channel
+8. Handler goroutine receives signal, checks reloading flag (false)
+9. Handler sets reloading=true, calls `monitorService.Reload()`
+10. Reload calls `repo.GetActive()` → gets new account
+11. Reload calls `manager.SyncWatchers(accounts)`
+12. Manager detects new UUID
+13. Manager starts new watcher goroutine
+14. Watcher connects to IMAP server
+15. Handler sets reloading=false, checks reloadPending (false)
+16. Logs: "Monitoring 2 accounts"
 
 ### Changing Folder
 
@@ -417,17 +464,20 @@ func (s *MonitorService) Start() error {
 
 ## Security Analysis
 
-**PID File**: `./idler.pid` with 0644 permissions
-- Public information, not sensitive
+**PID File**: `~/.idler/daemon.pid` or `/tmp/idler-$USER.pid` with 0600 permissions
+- Per-user isolation prevents cross-user interference
+- User-only read/write permissions
 - No mitigation needed
 
-**Signal Hijacking**: Malicious process sends SIGHUP
-- Benign operation (just re-reads database)
+**Signal Hijacking**: Malicious user process sends SIGHUP
+- Low risk: Benign operation (just re-reads database)
+- Per-user PID files limit attack surface
 - No mitigation needed
 
-**Stale PID Reuse**: Daemon crashes, OS reuses PID
-- Risk: CLI sends signal to wrong process
-- Mitigation: `IsRunning()` validates before sending
+**Stale PID Reuse**: Daemon crashes, OS reuses PID for different process
+- Risk: CLI sends signal to wrong process (could be unrelated process)
+- Mitigation: `IsRunning()` validates `/proc/<pid>/cmdline` contains "idler" before sending
+- Strong protection against this attack vector
 
 ## Testing Strategy
 
@@ -449,9 +499,11 @@ func (s *MonitorService) Start() error {
 
 No new configuration options. Uses existing:
 - Database path from `config.yaml`
-- PID file location: `./idler.pid` (hardcoded for Phase 1)
+- PID file location: Auto-determined by `daemon.GetPIDFile()`
+  - Primary: `~/.idler/daemon.pid` (per-user, 0600 permissions)
+  - Fallback: `/tmp/idler-$USER.pid` (if home directory unavailable)
 
-Future: Make PID file configurable via `config.yaml` or environment variable.
+Future: Make PID file configurable via `config.yaml` or environment variable if needed.
 
 ## References
 

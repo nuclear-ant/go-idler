@@ -89,24 +89,25 @@ A developer modifies accounts when the daemon is not running, expecting changes 
 
 ### Edge Cases
 
-- What happens when daemon receives reload signal while mid-reload? (Ignore signal until current reload completes)
+- What happens when daemon receives reload signal while mid-reload? (Set "reload pending" flag, trigger one more reload after current completes)
 - What happens when database is locked during reload? (Log error, keep running with old watcher set, retry on next signal)
 - What happens when connection fails for new account during reload? (Watcher starts, enters reconnection loop with exponential backoff)
 - What happens when user changes credentials? (Watcher detects change, restarts with new credentials)
-- What happens when multiple CLI commands run concurrently? (Each sends reload signal, daemon serializes reloads)
+- What happens when multiple CLI commands run concurrently? (Each sends SIGHUP, daemon uses "reload pending" flag to ensure one final reload after current completes)
 
 ## Requirements *(mandatory)*
 
 ### Functional Requirements
 
-- **FR-001**: Daemon MUST reload account configuration when receiving reload signal without process restart
+- **FR-001**: Daemon MUST reload account configuration when receiving SIGHUP signal without process restart
+- **FR-001a**: Daemon MUST use "reload pending" flag to handle concurrent SIGHUP signals, triggering one final reload after current completes
 - **FR-002**: Daemon MUST create process marker on startup to enable CLI communication
 - **FR-003**: Daemon MUST detect changes in account fields (Active status, Folder, Credentials, Connection config)
 - **FR-004**: Daemon MUST restart only affected watchers when account details change
 - **FR-005**: Daemon MUST maintain connections for unchanged accounts during reload
 - **FR-006**: CLI commands MUST automatically trigger daemon reload after database modifications
 - **FR-007**: CLI commands MUST gracefully handle daemon-not-running scenario
-- **FR-008**: System MUST detect and clean up stale process markers
+- **FR-008**: System MUST detect and clean up stale process markers by validating `/proc/<pid>/cmdline` contains "idler"
 - **FR-009**: Reload operation MUST complete within 5 seconds for typical account sets (1-10 accounts)
 - **FR-010**: System MUST log all reload operations with account counts and outcomes
 
@@ -114,20 +115,22 @@ A developer modifies accounts when the daemon is not running, expecting changes 
 
 - **NFR-001**: Reload operation MUST NOT cause downtime for unchanged watchers (0ms downtime)
 - **NFR-002**: Reload MUST NOT interrupt existing connections unnecessarily
-- **NFR-003**: Process marker location MUST be predictable and documented
-- **NFR-004**: Reload notification mechanism MUST work on target platforms
+- **NFR-003**: Process marker MUST be stored at `~/.idler/daemon.pid` (or `/tmp/idler-$USER.pid` fallback) with 0600 permissions
+- **NFR-004**: SIGHUP signal mechanism MUST work on target Unix-like platforms
 - **NFR-005**: System MUST remain responsive during reload (health checks continue)
 
 ### Key Entities
 
 - **Process Marker**: Identifier enabling inter-process communication
-  - Location: Predictable file location
-  - Format: Process identifier
-  - Lifecycle: Created on start, deleted on shutdown
+  - Location: `~/.idler/daemon.pid` (per-user, no root required) or `/tmp/idler-$USER.pid` as fallback
+  - Format: Plain text integer containing process ID (e.g., "12345\n")
+  - Lifecycle: Created on start, deleted on shutdown, cleaned up if stale detected
+  - Permissions: User-readable/writable (0600), supports multi-user systems with per-user daemon instances
 
 - **Reload Signal**: Notification mechanism for configuration changes
+  - Signal Type: SIGHUP (signal 1) - standard Unix convention for configuration reload
   - Behavior: Non-terminating, triggers handler
-  - Delivery: Operating system mechanism
+  - Delivery: POSIX signal mechanism
 
 - **Account Change Event**: Represents modification requiring reload
   - Types: Created, Updated, Deleted, Activated, Deactivated
@@ -155,7 +158,7 @@ A developer modifies accounts when the daemon is not running, expecting changes 
 - ✅ Works offline (graceful degradation when daemon stopped)
 
 ### Reliability
-- ✅ Concurrent CLI commands handled correctly (serialized reloads)
+- ✅ Concurrent CLI commands handled correctly (reload pending flag ensures eventual consistency)
 - ✅ Database lock errors handled gracefully (retry on next signal)
 - ✅ Invalid account changes logged without crashing daemon
 - ✅ 99.9% uptime maintained during reload operations
@@ -171,9 +174,9 @@ A developer modifies accounts when the daemon is not running, expecting changes 
 
 ## Security Considerations
 
-**Process Marker Permissions**: File readable by all users
-- Risk: Low - process information is public
-- Mitigation: None required
+**Process Marker Permissions**: File stored in user directory with 0600 permissions
+- Risk: Low - per-user isolation prevents cross-user interference
+- Mitigation: Restrict permissions to user-only (owner read/write)
 
 **Signal Hijacking**: Malicious process sends reload signal
 - Risk: Low - Reload is benign operation
@@ -181,7 +184,7 @@ A developer modifies accounts when the daemon is not running, expecting changes 
 
 **Stale Process Reuse**: Daemon crashes, OS reuses process ID
 - Risk: Medium - CLI sends signal to wrong process
-- Mitigation: Validate process exists before sending signal
+- Mitigation: Validate process exists AND check `/proc/<pid>/cmdline` contains "idler" before sending signal
 
 ## Open Questions
 
@@ -196,3 +199,13 @@ A developer modifies accounts when the daemon is not running, expecting changes 
 
 4. **Q**: How to handle reload during long-running operations?
    - **A**: Signal interrupts wait, reload proceeds immediately
+
+## Clarifications
+
+### Session 2025-10-26
+
+- Q: Which signal mechanism should be used for reload notification? → A: SIGHUP (signal 1)
+- Q: What is the exact process marker location and format? → A: ~/.idler/daemon.pid (or /tmp/idler-$USER.pid fallback) containing just PID as integer
+- Q: How should stale process markers be validated? → A: Check /proc/<pid>/cmdline contains "idler"
+- Q: How should concurrent reload signals be handled? → A: Set "reload pending" flag, trigger one more reload after current completes
+- Q: Should daemon require root permissions or use user-specific locations? → A: Use user-specific location: ~/.idler/daemon.pid or /tmp/idler-$USER.pid (per-user daemon)
